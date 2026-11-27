@@ -1,0 +1,290 @@
+# CI/CD for Mahakal World.
+#
+# Required GitHub Actions secrets:
+#   EC2_HOST      Server address (15.207.44.46)
+#   EC2_USER      SSH user for the instance (normally ubuntu)
+#   EC2_SSH_KEY   Full contents of MW.pem
+#
+# Strongly recommended secret:
+#   API_ENV       Complete production api/.env. When omitted, the first deploy
+#                 creates a working local-MySQL configuration with random secrets.
+#                 Integration credentials and PRODUCT_CONFIG_TOKEN must then be
+#                 added before those features can work.
+#
+# Optional repository variables override the production defaults below:
+#   DOMAIN, API_DOMAIN, ADMIN_DOMAIN, AFFILIATE_DOMAIN,
+#   AFFILIATE_MANAGER_DOMAIN, AGENT_DOMAIN, TLS_EMAIL, SSH_PORT,
+#   NODE_MAJOR, PYTHON_VERSION, APP_DIR, DB_SEED_FILE.
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: mahakalworld-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_DIR: ${{ vars.APP_DIR || '/var/www/mahakalworld' }}
+  NODE_MAJOR: ${{ vars.NODE_MAJOR || '20' }}
+  PYTHON_VERSION: ${{ vars.PYTHON_VERSION || '3.12' }}
+  DOMAIN: ${{ vars.DOMAIN || 'mahakalworld.online' }}
+  API_DOMAIN: ${{ vars.API_DOMAIN || 'api.mahakalworld.online' }}
+  ADMIN_DOMAIN: ${{ vars.ADMIN_DOMAIN || 'admin.mahakalworld.online' }}
+  AFFILIATE_DOMAIN: ${{ vars.AFFILIATE_DOMAIN || 'affiliate.mahakalworld.online' }}
+  AFFILIATE_MANAGER_DOMAIN: ${{ vars.AFFILIATE_MANAGER_DOMAIN || 'manager.affiliate.mahakalworld.online' }}
+  AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN || 'agent.mahakalworld.online' }}
+  TLS_EMAIL: ${{ vars.TLS_EMAIL }}
+
+jobs:
+  build:
+    name: Build & check
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci-root-password"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_MAJOR }}
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            admin/package-lock.json
+            affiliate/package-lock.json
+            affiliate-manager/package-lock.json
+            agent/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Resolve production URLs
+        run: bash .github/deploy/ci-resolve-urls.sh | tee -a "$GITHUB_ENV"
+
+      - name: API — install and check
+        working-directory: api
+        env:
+          NODE_ENV: production
+          DJANGO_SECRET_KEY: ci-only-secret
+          JWT_SECRET: ci-only-jwt-secret
+          JWT_REFRESH_SECRET: ci-only-refresh-secret
+          ALLOWED_HOSTS: localhost,127.0.0.1
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: '3306'
+          MYSQL_USER: root
+          MYSQL_PASSWORD: ci-root-password
+          MYSQL_DATABASE: mahakal_ci
+          MYSQL_DEMO_DATABASE: mahakal_ci_demo
+          DEMO_ENVIRONMENT: '0'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential default-libmysqlclient-dev pkg-config
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m compileall -q .
+          python manage.py check
+          python manage.py test core.test_super_admin_data core.test_file_log_store --verbosity 1
+
+      - name: Build all Next.js applications
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          write_env() {
+            local dir="$1"
+            shift
+            printf '%s\n' "$@" > "$dir/.env.production.local"
+          }
+
+          write_env web \
+            "NEXT_PUBLIC_API_URL=$API_URL" \
+            "NEXT_PUBLIC_GRAPHQL_URL=$API_URL/graphql" \
+            "NEXT_PUBLIC_WS_URL=$WS_URL"
+          write_env admin \
+            "NEXT_PUBLIC_API_URL=$API_URL" \
+            "NEXT_PUBLIC_WEB_URL=$SITE_URL" \
+            "NEXT_PUBLIC_AFFILIATE_MANAGER_URL=$AFFILIATE_MANAGER_URL"
+          write_env affiliate \
+            "NEXT_PUBLIC_API_URL=$API_URL" \
+            "NEXT_PUBLIC_WEB_URL=$SITE_URL"
+          write_env affiliate-manager "NEXT_PUBLIC_API_URL=$API_URL"
+          write_env agent "NEXT_PUBLIC_API_URL=$API_URL"
+
+          for app in web admin affiliate affiliate-manager agent; do
+            echo "==> Building $app"
+            (cd "$app" && npm ci --no-audit --no-fund && npm run build)
+          done
+
+      - name: Package release
+        run: |
+          tar -czf "$RUNNER_TEMP/release.tgz" \
+            --exclude='./.git' \
+            --exclude='./.github/workflows' \
+            --exclude='node_modules' \
+            --exclude='*.pem' \
+            --exclude='./api/.env' \
+            --exclude='./api/.venv' \
+            --exclude='./api/venv' \
+            --exclude='./api/logs' \
+            --exclude='./api/media' \
+            --exclude='./api/database/mw_seed.sql' \
+            --exclude='./web/.next/cache' \
+            --exclude='./admin/.next/cache' \
+            --exclude='./affiliate/.next/cache' \
+            --exclude='./affiliate-manager/.next/cache' \
+            --exclude='./agent/.next/cache' \
+            .
+          ls -lh "$RUNNER_TEMP/release.tgz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}/release.tgz
+          retention-days: 7
+
+  deploy:
+    name: Deploy to AWS
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USER: ${{ secrets.EC2_USER }}
+      SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+    steps:
+      - name: Check deployment secrets
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          missing=0
+          for name in EC2_HOST EC2_USER EC2_SSH_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret $name"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: ${{ runner.temp }}
+
+      - name: Unpack release
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          tar -xzf "$RUNNER_TEMP/release.tgz" -C "$RUNNER_TEMP/release"
+
+      - name: Resolve production URLs
+        run: bash "$RUNNER_TEMP/release/.github/deploy/ci-resolve-urls.sh" | tee -a "$GITHUB_ENV"
+
+      - name: Configure SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          for attempt in 1 2 3 4 5; do
+            if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null; then
+              break
+            fi
+            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT on $EC2_HOST is unreachable"; exit 1; }
+            sleep 5
+          done
+          cat > ~/.ssh/config <<EOF
+          Host server
+            HostName $EC2_HOST
+            User $EC2_USER
+            Port $SSH_PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            ServerAliveInterval 30
+            ConnectTimeout 20
+          EOF
+          ssh server 'printf "connected: user=%s host=%s\n" "$(id -un)" "$(hostname)"'
+
+      - name: Install server software and create the application directory
+        env:
+          API_ENV: ${{ secrets.API_ENV }}
+        run: |
+          db_host="$(printf '%s\n' "$API_ENV" | tr -d '\r' | sed -n 's/^[[:space:]]*MYSQL_HOST[[:space:]]*=[[:space:]]*//p' | tail -n1 | tr -d "\"' ")"
+          case "$db_host" in
+            ""|localhost|127.0.0.1) local_db=1 ;;
+            *) local_db=0 ;;
+          esac
+          scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/mahakalworld-server-setup.sh
+          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' bash /tmp/mahakalworld-server-setup.sh < /dev/null && rm -f /tmp/mahakalworld-server-setup.sh"
+
+      - name: Upload release
+        run: |
+          rsync -az --delete --delay-updates \
+            --exclude='node_modules/' \
+            --exclude='/api/.env' \
+            --exclude='/api/.venv/' \
+            --exclude='/api/venv/' \
+            --exclude='/api/logs/' \
+            --exclude='/api/media/' \
+            --exclude='/api/database/mw_seed.sql' \
+            --exclude='/.deploy/' \
+            "$RUNNER_TEMP/release/" "server:$APP_DIR/"
+
+      - name: Write api/.env from API_ENV
+        env:
+          API_ENV: ${{ secrets.API_ENV }}
+        run: |
+          if [ -z "$API_ENV" ]; then
+            echo "API_ENV is not set; preserving the server file or generating it on first deploy"
+            exit 0
+          fi
+          printf '%s\n' "$API_ENV" | tr -d '\r' | \
+            ssh server "umask 077 && cat > '$APP_DIR/api/.env.tmp' && mv '$APP_DIR/api/.env.tmp' '$APP_DIR/api/.env'"
+
+      - name: Configure database, Nginx, PM2 and scheduled jobs
+        env:
+          DB_SEED_FILE: ${{ vars.DB_SEED_FILE || 'api/database/init.sql' }}
+        run: |
+          ssh server "APP_DIR='$APP_DIR' SITE_URL='$SITE_URL' API_URL='$API_URL' DOMAIN='$DOMAIN' API_DOMAIN='$API_DOMAIN' ADMIN_DOMAIN='$ADMIN_DOMAIN' AFFILIATE_DOMAIN='$AFFILIATE_DOMAIN' AFFILIATE_MANAGER_DOMAIN='$AFFILIATE_MANAGER_DOMAIN' AGENT_DOMAIN='$AGENT_DOMAIN' TLS_EMAIL='$TLS_EMAIL' DB_SEED_FILE='$DB_SEED_FILE' bash '$APP_DIR/.github/deploy/remote-deploy.sh'"
+
+      - name: Public smoke test
+        run: |
+          check() {
+            local url="$1"
+            for _ in $(seq 1 12); do
+              if curl -fsSL -o /dev/null --max-time 15 "$url"; then
+                echo "OK  $url"
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::$url is not reachable"
+            return 1
+          }
+
+          failed=0
+          check "$API_URL/health" || failed=1
+          for url in "$SITE_URL" "$ADMIN_URL" "$AFFILIATE_URL" "$AFFILIATE_MANAGER_URL" "$AGENT_URL"; do
+            check "$url/" || failed=1
+          done
+          exit "$failed"

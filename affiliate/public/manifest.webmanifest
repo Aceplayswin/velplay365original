@@ -1,0 +1,13 @@
+{
+  "name": "Affiliate Partner Portal",
+  "short_name": "Partners",
+  "description": "Tracking links, referrals, commission and payouts.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#f5c542",
+  "icons": [
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
