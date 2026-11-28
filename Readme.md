@@ -577,12 +577,12 @@ Nginx with PM2. The production host mapping is:
 
 | Host | Service | Local port |
 |------|---------|------------|
-| `mahakalworld.online` | Player web | `3000` |
-| `api.mahakalworld.online` | Django/Daphne API | `5000` |
-| `admin.mahakalworld.online` | Admin console | `3002` |
-| `affiliate.mahakalworld.online` | Affiliate portal | `3003` |
-| `agent.mahakalworld.online` | Agent portal | `3004` |
-| `manager.affiliate.mahakalworld.online` | Affiliate-manager panel | `3005` |
+| `velplay360.online` | Player web | `3000` |
+| `api.velplay360.online` | Django/Daphne API | `5000` |
+| `admin.velplay360.online` | Admin console | `3002` |
+| `affiliate.velplay360.online` | Affiliate portal | `3003` |
+| `agent.velplay360.online` | Agent portal | `3004` |
+| `manager.affiliate.velplay360.online` | Affiliate-manager panel | `3005` |
 
 Configure the GitHub secrets `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY`, and the
 recommended `API_ENV`. The workflow provisions Node, Python, MySQL, Nginx,

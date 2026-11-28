@@ -1,35 +1,35 @@
-# Shared HTTP-level configuration for all Mahakal World services.
-map $http_upgrade $mahakal_connection_upgrade {
+# Shared HTTP-level configuration for all Velplay360 services.
+map $http_upgrade $velplay360_connection_upgrade {
     default upgrade;
     ''      '';
 }
 
-upstream mahakal_web {
+upstream velplay360_web {
     server 127.0.0.1:3000;
     keepalive 32;
 }
 
-upstream mahakal_admin {
+upstream velplay360_admin {
     server 127.0.0.1:3002;
     keepalive 16;
 }
 
-upstream mahakal_affiliate {
+upstream velplay360_affiliate {
     server 127.0.0.1:3003;
     keepalive 16;
 }
 
-upstream mahakal_agent {
+upstream velplay360_agent {
     server 127.0.0.1:3004;
     keepalive 16;
 }
 
-upstream mahakal_affiliate_manager {
+upstream velplay360_affiliate_manager {
     server 127.0.0.1:3005;
     keepalive 16;
 }
 
-upstream mahakal_api {
+upstream velplay360_api {
     server 127.0.0.1:5000;
     keepalive 32;
 }

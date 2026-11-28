@@ -1,5 +1,5 @@
 -- =============================================================================
--- Demo database for mahakalworld: schema + demo marker. No data.
+-- Demo database for velplay360: schema + demo marker. No data.
 --
 -- Generated from api/database/init.sql the same way `python manage.py demo_db
 -- setup` builds it (core/demo_environment.py):
@@ -30,8 +30,8 @@
 -- =============================================================================
 
 SET NAMES utf8mb4;
-CREATE DATABASE IF NOT EXISTS `mahakalworld_demo` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-USE `mahakalworld_demo`;
+CREATE DATABASE IF NOT EXISTS `velplay360_demo` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+USE `velplay360_demo`;
 
 SET @OLD_TIME_ZONE = @@SESSION.time_zone;
 SET time_zone = '+05:30';
@@ -672,6 +672,6 @@ SET time_zone = @OLD_TIME_ZONE;
 --
 -- and grant it the demo database once per host listed:
 --
--- GRANT ALL PRIVILEGES ON `mahakalworld_demo`.* TO 'APP_USER'@'<host>';
+-- GRANT ALL PRIVILEGES ON `velplay360_demo`.* TO 'APP_USER'@'<host>';
 -- FLUSH PRIVILEGES;
 -- -----------------------------------------------------------------------------

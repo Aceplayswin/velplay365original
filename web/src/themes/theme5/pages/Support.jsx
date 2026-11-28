@@ -14,7 +14,7 @@ export default function Theme5Support() {
   const { token } = useAuthStore();
   const branding = useBranding();
   const [messages, setMessages] = useState([
-    { role: 'bot', text: `Hi! I'm your ${branding.product_name || 'MAHAKAL WORLD'} assistant. How can I help?` },
+    { role: 'bot', text: `Hi! I'm your ${branding.product_name || 'VELPLAY360'} assistant. How can I help?` },
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);

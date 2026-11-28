@@ -58,7 +58,7 @@ const PAYMENTS = ['UPI', 'GPay', 'PhonePe', 'Net Banking', 'Paytm', 'Crypto'];
 
 export function Theme5Footer() {
   const branding = useBranding();
-  const name = branding.product_name || 'MAHAKAL WORLD';
+  const name = branding.product_name || 'VELPLAY360';
 
   return (
     <footer className="overflow-hidden rounded-xl bg-white px-6 py-5 shadow-sm">
@@ -91,7 +91,7 @@ export function Theme5Footer() {
             </span>
           ))}
           <a
-    href="https://affiliate.mahakalworld.com/"
+    href="https://affiliate.velplay360.com/"
     target="_blank"
     rel="noopener noreferrer"
     className="rounded-md bg-[#22a34a] px-3 py-1.5 text-[0.65rem] font-black uppercase tracking-wide text-white shadow-sm transition hover:bg-[#16823a]"

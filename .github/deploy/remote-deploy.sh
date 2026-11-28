@@ -2,20 +2,24 @@
 # Runs on the server after the CI-built release has been synchronized.
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/var/www/mahakalworld}"
-DOMAIN="${DOMAIN:-mahakalworld.online}"
-API_DOMAIN="${API_DOMAIN:-api.mahakalworld.online}"
-ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.mahakalworld.online}"
-AFFILIATE_DOMAIN="${AFFILIATE_DOMAIN:-affiliate.mahakalworld.online}"
-AFFILIATE_MANAGER_DOMAIN="${AFFILIATE_MANAGER_DOMAIN:-manager.affiliate.mahakalworld.online}"
-AGENT_DOMAIN="${AGENT_DOMAIN:-agent.mahakalworld.online}"
+APP_DIR="${APP_DIR:-/var/www/velplay360}"
+DOMAIN="${DOMAIN:-velplay360.online}"
+API_DOMAIN="${API_DOMAIN:-api.velplay360.online}"
+ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.velplay360.online}"
+AFFILIATE_DOMAIN="${AFFILIATE_DOMAIN:-affiliate.velplay360.online}"
+AFFILIATE_MANAGER_DOMAIN="${AFFILIATE_MANAGER_DOMAIN:-manager.affiliate.velplay360.online}"
+AGENT_DOMAIN="${AGENT_DOMAIN:-agent.velplay360.online}"
 SITE_URL="${SITE_URL:-https://$DOMAIN}"
 API_URL="${API_URL:-https://$API_DOMAIN}"
 TLS_EMAIL="${TLS_EMAIL:-}"
 DB_SEED_FILE="${DB_SEED_FILE:-api/database/init.sql}"
+case "${MYSQL_REMOTE_ACCESS:-1}" in
+  1|true|TRUE|yes|on) MYSQL_REMOTE_ACCESS=1 ;;
+  *) MYSQL_REMOTE_ACCESS=0 ;;
+esac
 
 NGINX_TEMPLATES="$APP_DIR/.github/deploy/nginx"
-NGINX_CONF="/etc/nginx/conf.d/mahakalworld.conf"
+NGINX_CONF="/etc/nginx/conf.d/velplay360.conf"
 ACME_ROOT="/var/www/letsencrypt"
 ENV_FILE="$APP_DIR/api/.env"
 
@@ -66,10 +70,10 @@ JWT_REFRESH_SECRET=$(openssl rand -hex 48)
 
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
-MYSQL_USER=mahakal
+MYSQL_USER=velplay360
 MYSQL_PASSWORD=$(openssl rand -hex 24)
-MYSQL_DATABASE=mahakalworld
-MYSQL_DEMO_DATABASE=mahakalworld_demo
+MYSQL_DATABASE=velplay360
+MYSQL_DEMO_DATABASE=velplay360_demo
 DEMO_ENVIRONMENT=1
 DEMO_AUTO_SETUP=1
 
@@ -127,7 +131,7 @@ db_name="$(env_get MYSQL_DATABASE "$ENV_FILE")"
 demo_db="$(env_get MYSQL_DEMO_DATABASE "$ENV_FILE")"
 db_host="${db_host:-127.0.0.1}"
 db_port="${db_port:-3306}"
-db_name="${db_name:-mahakalworld}"
+db_name="${db_name:-velplay360}"
 demo_db="${demo_db:-${db_name}_demo}"
 
 [[ "$db_port" =~ ^[0-9]+$ ]] || die "MYSQL_PORT must be numeric"
@@ -152,16 +156,33 @@ if [[ "$local_database" == 1 && "$db_user" != root ]]; then
   else
     db_collation=utf8mb4_0900_ai_ci
   fi
+  # NO_BACKSLASH_ESCAPES keeps a backslash in MYSQL_PASSWORD literal, so only
+  # single quotes need escaping.
   escaped_pass="${db_pass//\'/\'\'}"
+  # The same account, password and grants for remote hosts ('%'), which
+  # server-setup.sh exposes by binding MySQL to 0.0.0.0.
+  if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
+    log "Granting $db_user remote access to $db_name and $demo_db"
+    remote_account_sql="CREATE USER IF NOT EXISTS '${db_user}'@'%' IDENTIFIED BY '${escaped_pass}';
+ALTER USER '${db_user}'@'%' IDENTIFIED BY '${escaped_pass}';
+GRANT ALL PRIVILEGES ON \`${db_name}\`.* TO '${db_user}'@'%';
+GRANT ALL PRIVILEGES ON \`${demo_db}\`.* TO '${db_user}'@'%';"
+  else
+    remote_account_sql="DROP USER IF EXISTS '${db_user}'@'%';"
+  fi
   sudo mysql <<SQL
+SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';
 CREATE DATABASE IF NOT EXISTS \`${db_name}\` CHARACTER SET utf8mb4 COLLATE ${db_collation};
 CREATE DATABASE IF NOT EXISTS \`${demo_db}\` CHARACTER SET utf8mb4 COLLATE ${db_collation};
 CREATE USER IF NOT EXISTS '${db_user}'@'localhost' IDENTIFIED BY '${escaped_pass}';
 ALTER USER '${db_user}'@'localhost' IDENTIFIED BY '${escaped_pass}';
 GRANT ALL PRIVILEGES ON \`${db_name}\`.* TO '${db_user}'@'localhost';
 GRANT ALL PRIVILEGES ON \`${demo_db}\`.* TO '${db_user}'@'localhost';
+${remote_account_sql}
 FLUSH PRIVILEGES;
 SQL
+elif [[ "$local_database" == 1 && "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
+  echo "WARNING: MYSQL_USER is root; remote access is never granted to root. Use a dedicated MYSQL_USER."
 fi
 
 seed_path="$APP_DIR/$DB_SEED_FILE"
@@ -173,14 +194,31 @@ esac
 
 table_count="$(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${db_name}'" 2>/dev/null)" \
   || die "Cannot connect to MySQL at $db_host:$db_port as $db_user"
-if [[ "$table_count" == 0 ]]; then
-  log "Importing the baseline database into $db_name"
+# The marker exists only while an import is unfinished. Without it, a failed
+# import would leave some tables behind and every later deploy would skip it.
+import_marker="$APP_DIR/.deploy/db-import-pending-${db_name}"
+if [[ "$table_count" == 0 || -f "$import_marker" ]]; then
+  log "Importing $DB_SEED_FILE into $db_name"
+  mkdir -p "$APP_DIR/.deploy"
+  : > "$import_marker"
+  # Normalize CRLF line endings and drop the statements that need SUPER-level
+  # privileges the application account lacks: binary-log toggles, GTID state
+  # and DEFINER clauses naming other accounts (objects then belong to $db_user).
+  seed_filter=(
+    -e 's/\r$//'
+    -e '/^SET @MYSQLDUMP_TEMP_LOG_BIN[[:space:]]*=/d'
+    -e '/^SET @@SESSION\.SQL_LOG_BIN[[:space:]]*=/d'
+    -e '/^SET @@GLOBAL\.GTID_PURGED/{' -e ':gtid' -e '/;[[:space:]]*$/!{N;b gtid' -e '}' -e 'd' -e '}'
+    -e '/^INSERT INTO /!s/DEFINER=`[^`]*`@`[^`]*`[[:space:]]*//g'
+  )
   server_version="$(db_exec --batch --skip-column-names -e 'SELECT VERSION()')"
   if [[ "$server_version" == *MariaDB* ]]; then
-    sed 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g' "$seed_path" | db_exec "$db_name"
-  else
-    db_exec "$db_name" < "$seed_path"
+    seed_filter+=(-e 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g')
   fi
+  sed "${seed_filter[@]}" "$seed_path" | db_exec "$db_name" \
+    || die "Importing $DB_SEED_FILE failed; the next deploy retries the import"
+  rm -f "$import_marker"
+  echo "Imported $(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${db_name}'") tables"
 else
   echo "$db_name already has $table_count tables; baseline import skipped"
 fi
@@ -193,14 +231,14 @@ resume_api_after_failure() {
   local status=$?
   trap - EXIT
   if [[ "$api_paused" == 1 ]]; then
-    pm2 startOrReload ecosystem.config.cjs --env production --update-env --only mahakal-api \
+    pm2 startOrReload ecosystem.config.cjs --env production --update-env --only velplay360-api \
       || true
   fi
   exit "$status"
 }
-if command -v pm2 >/dev/null 2>&1 && pm2 describe mahakal-api >/dev/null 2>&1; then
+if command -v pm2 >/dev/null 2>&1 && pm2 describe velplay360-api >/dev/null 2>&1; then
   log "Pausing the API for the database-log cutover"
-  pm2 stop mahakal-api
+  pm2 stop velplay360-api
   api_paused=1
   trap resume_api_after_failure EXIT
 fi
@@ -232,7 +270,7 @@ esac
 
 if [[ "$api_paused" == 1 ]]; then
   log "Starting the API with file-based logging"
-  pm2 startOrReload ecosystem.config.cjs --env production --update-env --only mahakal-api
+  pm2 startOrReload ecosystem.config.cjs --env production --update-env --only velplay360-api
   api_paused=0
   trap - EXIT
 fi
@@ -243,11 +281,11 @@ sudo install -d -m 755 "$ACME_ROOT/.well-known/acme-challenge"
 
 hosts=("$DOMAIN" "$API_DOMAIN" "$ADMIN_DOMAIN" "$AFFILIATE_DOMAIN" "$AFFILIATE_MANAGER_DOMAIN" "$AGENT_DOMAIN")
 declare -A upstreams=(
-  ["$DOMAIN"]="mahakal_web"
-  ["$ADMIN_DOMAIN"]="mahakal_admin"
-  ["$AFFILIATE_DOMAIN"]="mahakal_affiliate"
-  ["$AFFILIATE_MANAGER_DOMAIN"]="mahakal_affiliate_manager"
-  ["$AGENT_DOMAIN"]="mahakal_agent"
+  ["$DOMAIN"]="velplay360_web"
+  ["$ADMIN_DOMAIN"]="velplay360_admin"
+  ["$AFFILIATE_DOMAIN"]="velplay360_affiliate"
+  ["$AFFILIATE_MANAGER_DOMAIN"]="velplay360_affiliate_manager"
+  ["$AGENT_DOMAIN"]="velplay360_agent"
 )
 
 has_certificate() {
@@ -261,7 +299,7 @@ ssl_lines() {
     ssl_certificate /etc/letsencrypt/live/${host}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${host}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_cache shared:mahakal_ssl:10m;
+    ssl_session_cache shared:velplay360_ssl:10m;
     ssl_session_timeout 1d;
 EOF
 }
@@ -370,14 +408,14 @@ fi
 
 # -------------------------------------------------------------- scheduled work
 log "Installing scheduled maintenance jobs"
-sudo tee /etc/cron.d/mahakalworld >/dev/null <<EOF
+sudo tee /etc/cron.d/velplay360 >/dev/null <<EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON_TZ=Asia/Kolkata
 0 * * * * ${deploy_user} cd "${APP_DIR}/api" && .venv/bin/python manage.py settle_stale_rounds >> logs/cron.log 2>&1
 15 1 * * * ${deploy_user} cd "${APP_DIR}/api" && .venv/bin/python manage.py run_affiliate_commissions >> logs/cron.log 2>&1
 EOF
-sudo chmod 644 /etc/cron.d/mahakalworld
+sudo chmod 644 /etc/cron.d/velplay360
 
 # ---------------------------------------------------------------- health checks
 log "Health checks"

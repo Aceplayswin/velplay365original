@@ -520,7 +520,7 @@ export default function Theme5Home() {
   const { promotions } = usePromotions();
   const token = useAuthStore((s) => s.token);
 
-  const name = branding.product_name || 'MAHAKAL WORLD';
+  const name = branding.product_name || 'VELPLAY360';
 
   const sports = sportsGames;
   const casino = casinoGames;

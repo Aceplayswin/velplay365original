@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Idempotent bootstrap for the Mahakal World application server.
+# Idempotent bootstrap for the Velplay360 application server.
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/var/www/mahakalworld}"
+APP_DIR="${APP_DIR:-/var/www/velplay360}"
 DEPLOY_USER="${DEPLOY_USER:-${SUDO_USER:-ubuntu}}"
 NODE_MAJOR="${NODE_MAJOR:-20}"
 ENABLE_TLS="${ENABLE_TLS:-1}"
 LOCAL_DB="${LOCAL_DB:-1}"
+case "${MYSQL_REMOTE_ACCESS:-1}" in
+  1|true|TRUE|yes|on) MYSQL_REMOTE_ACCESS=1 ;;
+  *) MYSQL_REMOTE_ACCESS=0 ;;
+esac
 
 log() { printf '\n==> %s\n' "$*"; }
 
@@ -21,6 +25,20 @@ fi
 
 if command -v cloud-init >/dev/null 2>&1; then
   cloud-init status --wait >/dev/null 2>&1 || true
+fi
+
+# Add a 2 GB swap file when the instance has no swap at all. It is created
+# before the package installs so MySQL and native wheel builds have headroom.
+if ! awk 'NR > 1 { found = 1 } END { exit !found }' /proc/swaps; then
+  log "Adding 2 GB swap at /swapfile"
+  if ! swapon /swapfile 2>/dev/null; then
+    rm -f /swapfile
+    fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
+    chmod 600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+  fi
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
 if command -v apt-get >/dev/null 2>&1; then
@@ -78,30 +96,63 @@ if ! command -v pm2 >/dev/null 2>&1; then
   npm install -g pm2@latest
 fi
 
-# Small instances cannot build native Python wheels and run six processes
-# reliably without swap. Add it once when RAM is under 4 GB.
-mem_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
-if [[ "$mem_kb" -lt 4000000 ]] && ! swapon --show | grep -q .; then
-  log "Adding 4 GB swap"
-  if [[ ! -f /swapfile ]]; then
-    fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
-    chmod 600 /swapfile
-    mkswap /swapfile
-  fi
-  swapon /swapfile
-  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-fi
-
 rm -f /etc/nginx/sites-enabled/default
 systemctl enable --now nginx
 
 if [[ "$LOCAL_DB" == 1 ]]; then
+  db_service=""
   for service in mysql mysqld mariadb; do
     if systemctl list-unit-files "${service}.service" 2>/dev/null | grep -q "^${service}.service"; then
-      systemctl enable --now "$service"
+      # Resolve aliases (mysqld -> mariadb) because systemctl refuses to enable them.
+      db_service="$(systemctl show -p Id --value "${service}.service")"
       break
     fi
   done
+  if [[ -z "$db_service" ]]; then
+    echo "MySQL was installed but no mysql, mysqld or mariadb service exists" >&2
+    exit 1
+  fi
+  systemctl enable --now "$db_service"
+
+  # Remote access: listen on every interface instead of 127.0.0.1. The file
+  # sorts after the distribution's server config, so its bind-address wins.
+  # The application account for remote hosts is created by remote-deploy.sh.
+  db_conf_dir=""
+  for dir in /etc/mysql/mysql.conf.d /etc/mysql/mariadb.conf.d /etc/my.cnf.d; do
+    if [[ -d "$dir" ]]; then
+      db_conf_dir="$dir"
+      break
+    fi
+  done
+  if [[ -z "$db_conf_dir" ]]; then
+    echo "Cannot find the MySQL server configuration directory" >&2
+    exit 1
+  fi
+  remote_conf="$db_conf_dir/zz-velplay360-remote.cnf"
+  remote_conf_body=$'# Managed by .github/deploy/server-setup.sh (MYSQL_REMOTE_ACCESS).\n[mysqld]\nbind-address = 0.0.0.0'
+  restart_db=0
+  if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
+    if [[ "$(cat "$remote_conf" 2>/dev/null)" != "$remote_conf_body" ]]; then
+      log "Enabling MySQL remote access on port 3306"
+      printf '%s\n' "$remote_conf_body" > "$remote_conf"
+      chmod 644 "$remote_conf"
+      restart_db=1
+    fi
+    if command -v ufw >/dev/null 2>&1 && [[ "$(ufw status 2>/dev/null)" == *"Status: active"* ]]; then
+      ufw allow 3306/tcp
+    fi
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+      firewall-cmd --permanent --add-port=3306/tcp
+      firewall-cmd --reload
+    fi
+  elif [[ -f "$remote_conf" ]]; then
+    log "Disabling MySQL remote access"
+    rm -f "$remote_conf"
+    restart_db=1
+  fi
+  if [[ "$restart_db" == 1 ]]; then
+    systemctl restart "$db_service"
+  fi
 fi
 
 if command -v certbot >/dev/null 2>&1; then

@@ -1,4 +1,4 @@
-# CI/CD for Mahakal World.
+# CI/CD for Velplay360.
 #
 # Required GitHub Actions secrets:
 #   EC2_HOST      Server address (15.207.44.46)
@@ -14,7 +14,16 @@
 # Optional repository variables override the production defaults below:
 #   DOMAIN, API_DOMAIN, ADMIN_DOMAIN, AFFILIATE_DOMAIN,
 #   AFFILIATE_MANAGER_DOMAIN, AGENT_DOMAIN, TLS_EMAIL, SSH_PORT,
-#   NODE_MAJOR, PYTHON_VERSION, APP_DIR, DB_SEED_FILE.
+#   NODE_MAJOR, PYTHON_VERSION, APP_DIR, DB_SEED_FILE, MYSQL_REMOTE_ACCESS.
+#
+# Database (when MYSQL_HOST in API_ENV is 127.0.0.1/localhost): the deploy
+# installs MySQL on the instance, adds 2 GB swap if none exists, creates
+# MYSQL_DATABASE and MYSQL_DEMO_DATABASE, creates MYSQL_USER with
+# MYSQL_PASSWORD, and imports DB_SEED_FILE while MYSQL_DATABASE is empty.
+# MYSQL_REMOTE_ACCESS (default 1) binds MySQL to 0.0.0.0 and grants
+# MYSQL_USER@'%'. Remote clients also need inbound TCP 3306 in the EC2
+# security group; restrict that rule to trusted IP addresses. Set it to 0 to
+# return MySQL to localhost only.
 
 name: CI/CD
 
@@ -26,20 +35,22 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: mahakalworld-${{ github.ref }}
+  group: velplay360-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  APP_DIR: ${{ vars.APP_DIR || '/var/www/mahakalworld' }}
+  APP_DIR: ${{ vars.APP_DIR || '/var/www/velplay360' }}
   NODE_MAJOR: ${{ vars.NODE_MAJOR || '20' }}
   PYTHON_VERSION: ${{ vars.PYTHON_VERSION || '3.12' }}
-  DOMAIN: ${{ vars.DOMAIN || 'mahakalworld.online' }}
-  API_DOMAIN: ${{ vars.API_DOMAIN || 'api.mahakalworld.online' }}
-  ADMIN_DOMAIN: ${{ vars.ADMIN_DOMAIN || 'admin.mahakalworld.online' }}
-  AFFILIATE_DOMAIN: ${{ vars.AFFILIATE_DOMAIN || 'affiliate.mahakalworld.online' }}
-  AFFILIATE_MANAGER_DOMAIN: ${{ vars.AFFILIATE_MANAGER_DOMAIN || 'manager.affiliate.mahakalworld.online' }}
-  AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN || 'agent.mahakalworld.online' }}
+  DOMAIN: ${{ vars.DOMAIN || 'velplay360.online' }}
+  API_DOMAIN: ${{ vars.API_DOMAIN || 'api.velplay360.online' }}
+  ADMIN_DOMAIN: ${{ vars.ADMIN_DOMAIN || 'admin.velplay360.online' }}
+  AFFILIATE_DOMAIN: ${{ vars.AFFILIATE_DOMAIN || 'affiliate.velplay360.online' }}
+  AFFILIATE_MANAGER_DOMAIN: ${{ vars.AFFILIATE_MANAGER_DOMAIN || 'manager.affiliate.velplay360.online' }}
+  AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN || 'agent.velplay360.online' }}
   TLS_EMAIL: ${{ vars.TLS_EMAIL }}
+  # Always exactly '0' or '1' (comparison is case-insensitive); unset means on.
+  MYSQL_REMOTE_ACCESS: ${{ contains(fromJSON('["0","false","no","off"]'), vars.MYSQL_REMOTE_ACCESS) && '0' || '1' }}
 
 jobs:
   build:
@@ -93,8 +104,8 @@ jobs:
           MYSQL_PORT: '3306'
           MYSQL_USER: root
           MYSQL_PASSWORD: ci-root-password
-          MYSQL_DATABASE: mahakal_ci
-          MYSQL_DEMO_DATABASE: mahakal_ci_demo
+          MYSQL_DATABASE: velplay360_ci
+          MYSQL_DEMO_DATABASE: velplay360_ci_demo
           DEMO_ENVIRONMENT: '0'
         run: |
           sudo apt-get update
@@ -234,8 +245,8 @@ jobs:
             ""|localhost|127.0.0.1) local_db=1 ;;
             *) local_db=0 ;;
           esac
-          scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/mahakalworld-server-setup.sh
-          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' bash /tmp/mahakalworld-server-setup.sh < /dev/null && rm -f /tmp/mahakalworld-server-setup.sh"
+          scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/velplay360-server-setup.sh
+          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash /tmp/velplay360-server-setup.sh < /dev/null && rm -f /tmp/velplay360-server-setup.sh"
 
       - name: Upload release
         run: |
@@ -265,7 +276,7 @@ jobs:
         env:
           DB_SEED_FILE: ${{ vars.DB_SEED_FILE || 'api/database/init.sql' }}
         run: |
-          ssh server "APP_DIR='$APP_DIR' SITE_URL='$SITE_URL' API_URL='$API_URL' DOMAIN='$DOMAIN' API_DOMAIN='$API_DOMAIN' ADMIN_DOMAIN='$ADMIN_DOMAIN' AFFILIATE_DOMAIN='$AFFILIATE_DOMAIN' AFFILIATE_MANAGER_DOMAIN='$AFFILIATE_MANAGER_DOMAIN' AGENT_DOMAIN='$AGENT_DOMAIN' TLS_EMAIL='$TLS_EMAIL' DB_SEED_FILE='$DB_SEED_FILE' bash '$APP_DIR/.github/deploy/remote-deploy.sh'"
+          ssh server "APP_DIR='$APP_DIR' SITE_URL='$SITE_URL' API_URL='$API_URL' DOMAIN='$DOMAIN' API_DOMAIN='$API_DOMAIN' ADMIN_DOMAIN='$ADMIN_DOMAIN' AFFILIATE_DOMAIN='$AFFILIATE_DOMAIN' AFFILIATE_MANAGER_DOMAIN='$AFFILIATE_MANAGER_DOMAIN' AGENT_DOMAIN='$AGENT_DOMAIN' TLS_EMAIL='$TLS_EMAIL' DB_SEED_FILE='$DB_SEED_FILE' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash '$APP_DIR/.github/deploy/remote-deploy.sh'"
 
       - name: Public smoke test
         run: |
