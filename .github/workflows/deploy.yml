@@ -1,7 +1,8 @@
 # CI/CD for Velplay360.
 #
 # Required GitHub Actions secrets:
-#   EC2_HOST      Server address (15.207.44.46)
+#   EC2_HOST      Server address (98.130.115.199). If it is unreachable, the
+#                 deploy falls back to the address DOMAIN resolves to.
 #   EC2_USER      SSH user for the instance (normally ubuntu)
 #   EC2_SSH_KEY   Full contents of MW.pem
 #
@@ -217,16 +218,32 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          # Candidates: the EC2_HOST secret first, then the address DOMAIN
+          # resolves to. The fallback keeps deploys working when the instance
+          # is replaced (new public IP) but the secret was not updated yet.
+          domain_ip="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}')"
+          candidates="$EC2_HOST"
+          if [ -n "$domain_ip" ] && [ "$domain_ip" != "$EC2_HOST" ]; then
+            candidates="$candidates $domain_ip"
+          fi
+          host=""
           for attempt in 1 2 3 4 5; do
-            if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null; then
-              break
-            fi
-            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT on $EC2_HOST is unreachable"; exit 1; }
+            for candidate in $candidates; do
+              if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$candidate" > /tmp/keyscan 2>/dev/null && [ -s /tmp/keyscan ]; then
+                cat /tmp/keyscan >> ~/.ssh/known_hosts
+                host="$candidate"
+                break 2
+              fi
+            done
+            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT is unreachable on EC2_HOST and on $DOMAIN ($domain_ip). Allow inbound TCP $SSH_PORT from 0.0.0.0/0 in the EC2 security group and check the EC2_HOST secret."; exit 1; }
             sleep 5
           done
+          if [ "$host" != "$EC2_HOST" ]; then
+            echo "::warning::EC2_HOST secret is unreachable; deploying to $DOMAIN ($host). Update the EC2_HOST secret to $host."
+          fi
           cat > ~/.ssh/config <<EOF
           Host server
-            HostName $EC2_HOST
+            HostName $host
             User $EC2_USER
             Port $SSH_PORT
             IdentityFile ~/.ssh/deploy_key
