@@ -3,12 +3,12 @@
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/var/www/velplay360}"
-DOMAIN="${DOMAIN:-velplay360.online}"
-API_DOMAIN="${API_DOMAIN:-api.velplay360.online}"
-ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.velplay360.online}"
-AFFILIATE_DOMAIN="${AFFILIATE_DOMAIN:-affiliate.velplay360.online}"
-AFFILIATE_MANAGER_DOMAIN="${AFFILIATE_MANAGER_DOMAIN:-manager.affiliate.velplay360.online}"
-AGENT_DOMAIN="${AGENT_DOMAIN:-agent.velplay360.online}"
+DOMAIN="${DOMAIN:-velplay365.site}"
+API_DOMAIN="${API_DOMAIN:-api.velplay365.site}"
+ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.velplay365.site}"
+AFFILIATE_DOMAIN="${AFFILIATE_DOMAIN:-affiliate.velplay365.site}"
+AFFILIATE_MANAGER_DOMAIN="${AFFILIATE_MANAGER_DOMAIN:-manager.affiliate.velplay365.site}"
+AGENT_DOMAIN="${AGENT_DOMAIN:-agent.velplay365.site}"
 SITE_URL="${SITE_URL:-https://$DOMAIN}"
 API_URL="${API_URL:-https://$API_DOMAIN}"
 TLS_EMAIL="${TLS_EMAIL:-}"

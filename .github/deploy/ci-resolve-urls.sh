@@ -6,12 +6,12 @@ valid_host() {
   [[ "$1" =~ ^[A-Za-z0-9.-]+$ ]] && [[ "$1" != .* ]] && [[ "$1" != *..* ]]
 }
 
-DOMAIN="${DOMAIN:-velplay360.online}"
-API_DOMAIN="${API_DOMAIN:-api.velplay360.online}"
-ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.velplay360.online}"
-AFFILIATE_DOMAIN="${AFFILIATE_DOMAIN:-affiliate.velplay360.online}"
-AFFILIATE_MANAGER_DOMAIN="${AFFILIATE_MANAGER_DOMAIN:-manager.affiliate.velplay360.online}"
-AGENT_DOMAIN="${AGENT_DOMAIN:-agent.velplay360.online}"
+DOMAIN="${DOMAIN:-velplay365.site}"
+API_DOMAIN="${API_DOMAIN:-api.velplay365.site}"
+ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.velplay365.site}"
+AFFILIATE_DOMAIN="${AFFILIATE_DOMAIN:-affiliate.velplay365.site}"
+AFFILIATE_MANAGER_DOMAIN="${AFFILIATE_MANAGER_DOMAIN:-manager.affiliate.velplay365.site}"
+AGENT_DOMAIN="${AGENT_DOMAIN:-agent.velplay365.site}"
 
 for name in DOMAIN API_DOMAIN ADMIN_DOMAIN AFFILIATE_DOMAIN AFFILIATE_MANAGER_DOMAIN AGENT_DOMAIN; do
   value="${!name}"
