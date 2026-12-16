@@ -29,7 +29,7 @@ import { useGameCatalog } from '@/hooks/useGameCatalog';
 import { useBanners } from '@/hooks/useBanners';
 import { useFaqs } from '@/hooks/useFaqs';
 import { usePromotions } from '@/hooks/usePromotions';
-import BannerCarousel from '@/components/BannerCarousel';
+import HeroCarousel from '../components/HeroCarousel';
 import { useBranding } from '@/hooks/useBranding';
 import { useAuthStore } from '@/store/auth';
 import { NAV_GAME_LINKS, playPath, providerEntries, providerHref, PROVIDERS_HREF } from '@/lib/gameRoutes';
@@ -520,7 +520,7 @@ export default function Theme5Home() {
   const { promotions } = usePromotions();
   const token = useAuthStore((s) => s.token);
 
-  const name = branding.product_name || 'VELPLAY360';
+  const name = branding.product_name || 'VELPLAY365';
 
   const sports = sportsGames;
   const casino = casinoGames;
@@ -554,7 +554,7 @@ export default function Theme5Home() {
   return (
     <div>
       {banners.length > 0 ? (
-        <BannerCarousel banners={banners} className="rounded-xl" />
+        <HeroCarousel banners={banners} />
       ) : (
         <HeroFallback onCta={onCta} />
       )}

@@ -217,11 +217,31 @@ class WriteTests(Base):
 
 class ActionTests(Base):
     def test_adjust_balance_writes_the_ledger(self):
-        data.run_action('users', self.player.id, 'adjust_balance', {'amount': '250.50'})
+        data.run_action('users', self.player.id, 'adjust_balance',
+                        {'wallet': 'real_money', 'amount': '250.50'})
         self.wallet.refresh_from_db()
         self.assertEqual(self.wallet.main_balance, Decimal('1250.50'))
-        self.assertTrue(Transaction.objects.filter(user=self.player, type='adjustment',
-                                                   amount=Decimal('250.50')).exists())
+        self.assertTrue(Transaction.objects.filter(
+            user=self.player, type='adjustment', amount=Decimal('250.50'),
+            payment_method='manual_real_money').exists())
+
+    def test_adjust_balance_needs_a_wallet(self):
+        with self.assertRaises(data.DataError) as ctx:
+            data.run_action('users', self.player.id, 'adjust_balance', {'amount': '10'})
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn('wallet', ctx.exception.fields)
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.main_balance, Decimal('1000.00'))
+
+    def test_adjust_balance_can_move_bonus_money(self):
+        data.run_action('users', self.player.id, 'adjust_balance',
+                        {'wallet': 'bonus_money', 'amount': '40'})
+        self.wallet.refresh_from_db()
+        self.assertEqual(self.wallet.main_balance, Decimal('1000.00'))
+        self.assertEqual(self.wallet.bonus_balance, Decimal('40.00'))
+        self.assertTrue(Transaction.objects.filter(
+            user=self.player, type='bonus_credit', amount=Decimal('40'),
+            payment_method='manual_bonus_money').exists())
 
     def test_deposit_then_withdrawal(self):
         data.run_action('transactions', self.deposit.id, 'confirm_deposit', {})
@@ -292,7 +312,7 @@ class SignedWebhookTests(Base):
         r = self._send('DELETE', f'{BASE}/data/faqs/{r.json()["id"]}')
         self.assertTrue(r.json()['deleted'])
         r = self._send('POST', f'{BASE}/data/wallets/{self.wallet.id}/actions/adjust_balance',
-                       {'values': {'amount': '10'}})
+                       {'values': {'wallet': 'real_money', 'amount': '10'}})
         self.assertTrue(r.json()['ok'])
 
     def test_tampered_body_is_refused(self):

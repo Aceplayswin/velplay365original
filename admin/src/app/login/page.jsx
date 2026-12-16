@@ -7,9 +7,9 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff, Loader2, Lock, ShieldCheck, User as UserIcon } from 'lucide-react';
+import { Eye, EyeOff, Info, Loader2, Lock, ShieldCheck, User as UserIcon } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { adminLogin, getAdminToken } from '@/services/adminApi';
+import { adminLogin, getAdminToken, takeSignoutReason } from '@/services/adminApi';
 import { useBranding } from '@/hooks/useBranding';
 
 const SWAL_BASE = { confirmButtonColor: '#4f46e5', background: '#0d1420', color: '#e2e8f0' };
@@ -22,12 +22,16 @@ export default function AdminLoginPage() {
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
+  // Set when this browser was signed out because the account signed in
+  // elsewhere or its password changed.
+  const [signoutReason, setSignoutReason] = useState(null);
 
   // Already signed in → skip the form.
   useEffect(() => {
     if (getAdminToken()) {
       router.replace('/');
     } else {
+      setSignoutReason(takeSignoutReason());
       setChecking(false);
     }
   }, [router]);
@@ -91,6 +95,16 @@ export default function AdminLoginPage() {
           onSubmit={submit}
           className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-card"
         >
+          {signoutReason && (
+            <p
+              role="status"
+              className="flex gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs leading-relaxed text-amber-200"
+            >
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{signoutReason}</span>
+            </p>
+          )}
+
           <label className="block">
             <span className="mb-1.5 block text-xs font-semibold text-slate-400">Username or email</span>
             <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 focus-within:border-indigo-500">

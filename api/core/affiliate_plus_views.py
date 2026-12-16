@@ -15,22 +15,15 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from core import affiliate_manager_services as manager_svc
+from core import affiliate_ngr as ngr
 from core import affiliate_plus as plus
 from core import affiliate_plus_admin as plus_admin
+from core import affiliate_transactions as txreport
 from core.affiliate_auth import require_affiliate
+from core.affiliate_models import Affiliate
 from core.affiliate_views import (_csv_response, _error_response, _int_param,
                                   _json_body, _optional_limit)
 from core.middleware import require_auth
-
-
-def _bets_filters(request) -> dict:
-    return {
-        'player': request.GET.get('player') or None,
-        'period': request.GET.get('period', 'all'),
-        'outcome': request.GET.get('outcome', 'all'),
-        'q': request.GET.get('q') or None,
-        'source': request.GET.get('source', 'direct'),
-    }
 
 
 def _referral_filters(request) -> dict:
@@ -85,22 +78,48 @@ def live(request):
 
 @require_affiliate()
 @require_http_methods(['GET'])
-def player_bets(request):
-    result = plus.list_player_bets(
-        request.affiliate, limit=_int_param(request, 'limit', 25),
-        offset=_int_param(request, 'offset', 0), **_bets_filters(request),
-    )
-    if not result.get('enabled'):
-        return JsonResponse({'error': 'Player activity is turned off for this programme.',
-                             'enabled': False}, status=403)
-    return JsonResponse(result)
+def dashboard_players(request):
+    """Player count, FTDs, and today's signups, deposits and withdrawals."""
+    return JsonResponse(plus.get_player_stats(request.affiliate))
 
 
 @require_affiliate()
 @require_http_methods(['GET'])
-def player_bets_export(request):
-    rows = plus.player_bets_csv_rows(request.affiliate, **_bets_filters(request))
-    return _csv_response(rows, f'player-activity-{request.affiliate.code}')
+def transactions(request):
+    """The transaction report: totals and one row per day."""
+    try:
+        return JsonResponse(txreport.report(
+            request.affiliate, request.GET.get('from'), request.GET.get('to'),
+            request.GET.get('player'),
+        ))
+    except txreport.ReportError as exc:
+        return _error_response(exc, exc.status)
+
+
+@require_affiliate()
+@require_http_methods(['GET'])
+def transactions_day(request):
+    """One day of the transaction report, player by player."""
+    try:
+        return JsonResponse(txreport.day_detail(
+            request.affiliate, request.GET.get('date'), request.GET.get('player'),
+        ))
+    except txreport.ReportError as exc:
+        return _error_response(exc, exc.status)
+
+
+@require_affiliate()
+@require_http_methods(['GET'])
+def transactions_export(request):
+    """The transaction report as CSV, when the admin allows this affiliate."""
+    try:
+        rows, stem = txreport.export(
+            request.affiliate, request.GET.get('from'), request.GET.get('to'),
+            request.GET.get('player'), view=request.GET.get('view') or 'transactions',
+        )
+    except txreport.ReportError as exc:
+        return _error_response(exc, exc.status)
+    return _csv_response(rows, stem)
 
 
 @require_affiliate()
@@ -144,6 +163,26 @@ def reports_insights_export(request):
 def payouts_export(request):
     rows = plus.payouts_csv_rows(request.affiliate, request.GET.get('status'))
     return _csv_response(rows, f'payouts-{request.affiliate.code}')
+
+
+@require_affiliate()
+@require_http_methods(['GET'])
+def statements(request):
+    """The affiliate's commission statements, newest period first."""
+    return JsonResponse(ngr.list_statements(request.affiliate.id,
+                                            _int_param(request, 'limit', 24)))
+
+
+@require_affiliate()
+@require_http_methods(['GET'])
+def statement_detail(request, statement_id):
+    try:
+        return JsonResponse(ngr.statement_detail(request.affiliate.id, statement_id,
+                                                 audience='portal'))
+    except LookupError as e:
+        return _error_response(e, 404)
+    except ValueError as e:
+        return _error_response(e, 503)
 
 
 @csrf_exempt
@@ -270,3 +309,23 @@ def admin_tiers_recalculate(request):
 def admin_payouts_export(request):
     return _csv_response(plus_admin.payouts_csv_rows(request.GET.get('status')),
                          'affiliate-payouts')
+
+
+@require_auth(['admin'])
+@require_http_methods(['GET'])
+def admin_affiliate_statements(request, affiliate_id):
+    """One affiliate's commission statements, newest period first."""
+    if not Affiliate.objects.filter(id=affiliate_id).exists():
+        return _error_response(ValueError('Affiliate not found.'), 404)
+    return JsonResponse(ngr.list_statements(affiliate_id, _int_param(request, 'limit', 36)))
+
+
+@require_auth(['admin'])
+@require_http_methods(['GET'])
+def admin_affiliate_statement_detail(request, affiliate_id, statement_id):
+    try:
+        return JsonResponse(ngr.statement_detail(affiliate_id, statement_id, audience='admin'))
+    except LookupError as e:
+        return _error_response(e, 404)
+    except ValueError as e:
+        return _error_response(e, 503)

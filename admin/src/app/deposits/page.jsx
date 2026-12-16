@@ -11,13 +11,24 @@ import {
   Clock,
   CheckCircle2,
   XCircle,
+  PlusCircle,
+  MinusCircle,
+  Receipt,
 } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
+import { useNotificationRefresh } from '@/services/adminNotifications';
 import CashierTabs, {
   CASHIER_STATUS_OPTIONS,
+  CashierRangeBar,
+  CashierTotal,
   cashierTabCount,
 } from '@/components/admin/CashierTabs';
+import { playerLabel } from '@/components/admin/PlayerPicker';
 import {
+  CASHIER_CATEGORY_OPTIONS,
+  CashierAmount,
+  CashierCategoryBadge,
+  MANUAL_ADJUSTMENT_KINDS,
   AdminShell,
   DataTable,
   StatusBadge,
@@ -25,7 +36,6 @@ import {
   Button,
   Modal,
   Field,
-  Input,
   Select,
   Textarea,
   confirmDialog,
@@ -33,6 +43,7 @@ import {
   useAdminData,
   inr,
   fmtDate,
+  fmtDateOnly,
 } from '@/components/admin/AdminShell';
 import CopyButton from '@/components/admin/CopyButton';
 
@@ -41,7 +52,7 @@ const TAB_COPY = {
     title: 'Deposits',
     subtitle: (n) => `${n} in total`,
     empty: 'No deposits',
-    hint: 'Every request — pending, approved and rejected — in one list.',
+    hint: 'Every request — pending, approved and rejected — and every manual adjustment, in one list.',
   },
   pending: {
     title: 'Pending Deposits',
@@ -53,7 +64,7 @@ const TAB_COPY = {
     title: 'Approved Deposits',
     subtitle: (n) => `${n} credited`,
     empty: 'No approved deposits',
-    hint: 'Deposits you confirm appear here.',
+    hint: 'Deposits you confirm, and manual wallet adjustments, appear here.',
   },
   rejected: {
     title: 'Rejected Deposits',
@@ -74,32 +85,42 @@ function localDateISO(d = new Date()) {
 /** A request still awaiting review — the only kind that can be actioned. */
 const isPending = (r) => r?.status === 'pending' || r?.status === 'processing';
 
-/** Sum of `amount` across rows, rounded to paise so float drift never shows. */
-const sumAmount = (rows) =>
-  Math.round(rows.reduce((s, r) => s + (Number(r.amount) || 0), 0) * 100) / 100;
+/** A manual wallet adjustment: listed here, but never a payment deposit. */
+const isManual = (r) => !!r?.adjustment_category;
 
 export default function AdminDepositsPage() {
   const [tab, setTab] = useState('pending');
   // Cards + list default to today; Filters can widen/narrow the range.
   const [dateFrom, setDateFrom] = useState(localDateISO);
   const [dateTo, setDateTo] = useState(localDateISO);
+  // Regular deposits, manual adjustments, or one manual kind ('' = all).
+  const [category, setCategory] = useState('');
+  // One player's deposits ({ id, username, full_name }), or everyone's.
+  const [player, setPlayer] = useState(null);
   const today = localDateISO();
   const dateParams = useMemo(() => {
     const params = new URLSearchParams();
     if (dateFrom) params.set('dateFrom', dateFrom);
     if (dateTo) params.set('dateTo', dateTo);
+    if (category) params.set('category', category);
+    if (player) params.set('userId', String(player.id));
     return params.toString();
-  }, [dateFrom, dateTo]);
+  }, [dateFrom, dateTo, category, player]);
   const { data: items, loading, reload, setData } = useAdminData(
     `/api/v1/admin/deposits/pending?tab=${tab}${dateParams ? `&${dateParams}` : ''}`,
-    [tab, dateFrom, dateTo],
+    [tab, dateParams],
   );
   // Tab badges come from their own endpoint so a count stays correct while
   // another tab's rows are on screen; reloaded whenever a request is actioned.
   const { data: counts, reload: reloadCounts } = useAdminData(
     `/api/v1/admin/deposits/counts${dateParams ? `?${dateParams}` : ''}`,
-    [dateFrom, dateTo],
+    [dateParams],
   );
+  // A new request lands in the list without the operator refreshing.
+  useNotificationRefresh('deposit', () => {
+    reload({ silent: true });
+    reloadCounts({ silent: true });
+  });
   const [busyId, setBusyId] = useState(null);
   const [rejectRow, setRejectRow] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -153,8 +174,8 @@ export default function AdminDepositsPage() {
   };
 
   const columns = [
-    // Created date range lives in Filters (server-side) so cards and the list
-    // stay in sync — the column itself is display-only.
+    // The date range lives in the bar above the cards (server-side) so cards
+    // and the list stay in sync — the column itself is display-only.
     { key: 'created_at', label: 'Created', render: (r) => fmtDate(r.created_at) },
     // When the request was actually actioned, so a report shows how long it sat
     // pending rather than only when the player raised it.
@@ -163,6 +184,17 @@ export default function AdminDepositsPage() {
       label: 'Settled',
       sortable: false,
       render: (r) => (r.settled_at ? fmtDate(r.settled_at) : '—'),
+    },
+    {
+      key: 'id',
+      label: 'Txn ID',
+      title: 'Transaction ID',
+      render: (r) => (
+        <span className="inline-flex items-center whitespace-nowrap font-mono text-xs text-slate-300">
+          {r.id}
+          <CopyButton value={String(r.id)} label="Transaction ID" />
+        </span>
+      ),
     },
     {
       key: 'username',
@@ -179,6 +211,13 @@ export default function AdminDepositsPage() {
           </p>
         </div>
       ),
+    },
+    {
+      // Regular deposit, or which of the four manual adjustments the row is.
+      key: 'cashier_category',
+      label: 'Category',
+      render: (r) => <CashierCategoryBadge row={r} />,
+      sortValue: (r) => r.cashier_category_label || '',
     },
     {
       key: 'affiliate_name',
@@ -205,26 +244,37 @@ export default function AdminDepositsPage() {
     {
       key: 'amount',
       label: 'Amount',
-      render: (r) => <span className="font-semibold text-emerald-400">{inr(r.amount)}</span>,
-      // Sum of the rows on screen; when the list spans several pages the
-      // grand total of every matching row is shown underneath.
+      // A manual deduction shows as −₹, in red.
+      render: (r) => <CashierAmount row={r} />,
+      sortValue: (r) => Number(r.signed_amount ?? r.amount) || 0,
+      // Approved payment deposits (a Pending or Rejected tab adds its own
+      // rows); when the list spans several pages the grand total of every
+      // matching row is shown underneath. Manual adjustments are never added
+      // in: they have their own cards above.
       footer: (pageRows, allRows) => (
-        <div>
-          <span className="font-bold text-emerald-400">{inr(sumAmount(pageRows))}</span>
-          {allRows.length > pageRows.length && (
+        <CashierTotal
+          pageRows={pageRows}
+          allRows={allRows}
+          tab={tab}
+          noun="deposit"
+          counted={(r) => !isManual(r)}
+        >
+          {allRows.some(isManual) && (
             <p className="text-xs font-normal text-slate-500">
-              {inr(sumAmount(allRows))} across all pages
+              Payment deposits only; manual adjustments excluded
             </p>
           )}
-        </div>
+        </CashierTotal>
       ),
     },
     {
       key: 'payment_method',
       label: 'Method',
-      render: (r) => r.payment_method || '—',
+      // A manual adjustment has no payment method; its Category says what it is.
+      render: (r) => (isManual(r) ? <span className="text-slate-600">—</span> : r.payment_method || '—'),
       filter: 'select',
       filterLabel: 'Payment method',
+      filterAccessor: (r) => (isManual(r) ? null : r.payment_method),
     },
     {
       key: 'reference_number',
@@ -259,6 +309,25 @@ export default function AdminDepositsPage() {
         ),
     },
     { key: 'status', label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+    {
+      // The admin who made a manual adjustment. Adjustments made before this
+      // was recorded say "Not recorded"; a payment deposit has none.
+      key: 'adjusted_by',
+      label: 'Adjusted by',
+      render: (r) =>
+        r.adjusted_by ? (
+          <span
+            className={`whitespace-nowrap text-xs ${
+              r.adjusted_by === 'Not recorded' ? 'text-slate-500' : 'font-medium text-slate-200'
+            }`}
+          >
+            {r.adjusted_by}
+          </span>
+        ) : (
+          <span className="text-xs text-slate-600">—</span>
+        ),
+      sortValue: (r) => r.adjusted_by || '',
+    },
     // Why a request was turned down (or any note left on it) — shown on every
     // tab so it's visible regardless of status.
     {
@@ -295,39 +364,145 @@ export default function AdminDepositsPage() {
   ];
 
   const copy = TAB_COPY[tab];
+  // Payment deposits only; manual adjustments are totalled on their own below.
   const sums = counts?.sums;
+  const paid = counts?.payment_counts;
+  const manual = counts?.manual;
+  const rangeChanged = dateFrom !== today || dateTo !== today;
+
+  // Picking a player shows everything they requested in the range.
+  const pickPlayer = (next) => {
+    setPlayer(next);
+    if (next) setTab('all');
+  };
+
+  // For one player the headline is what was actually credited, and the
+  // count of everything listed for them; for everyone, the sum per status.
+  const cards = player
+    ? [
+        {
+          label: 'Total deposits',
+          value: inr(sums?.approved ?? 0),
+          icon: CheckCircle2,
+          accent: 'emerald',
+          hint: `${paid?.approved ?? 0} approved`,
+        },
+        {
+          label: 'Pending',
+          value: inr(sums?.pending ?? 0),
+          icon: Clock,
+          accent: 'amber',
+          hint: `${paid?.pending ?? 0} awaiting`,
+        },
+        {
+          label: 'Rejected',
+          value: inr(sums?.rejected ?? 0),
+          icon: XCircle,
+          accent: 'rose',
+          hint: `${paid?.rejected ?? 0} rejected`,
+        },
+        {
+          label: 'Transactions',
+          value: cashierTabCount(counts, 'all') ?? 0,
+          icon: Receipt,
+          accent: 'brand',
+          hint: manual?.count
+            ? `${paid?.total ?? 0} deposits · ${manual.count} manual adjustments`
+            : 'Every status',
+        },
+      ]
+    : [
+        {
+          label: 'Total sum',
+          value: inr(sums?.total ?? 0),
+          icon: Wallet,
+          accent: 'brand',
+          hint: `${paid?.total ?? 0} payment deposits`,
+        },
+        {
+          label: 'Pending sum',
+          value: inr(sums?.pending ?? 0),
+          icon: Clock,
+          accent: 'amber',
+          hint: `${paid?.pending ?? 0} awaiting`,
+        },
+        {
+          label: 'Approved sum',
+          value: inr(sums?.approved ?? 0),
+          icon: CheckCircle2,
+          accent: 'emerald',
+          hint: `${paid?.approved ?? 0} credited`,
+        },
+        {
+          label: 'Rejected sum',
+          value: inr(sums?.rejected ?? 0),
+          icon: XCircle,
+          accent: 'rose',
+          hint: `${paid?.rejected ?? 0} rejected`,
+        },
+      ];
 
   return (
     <AdminShell title={copy.title} subtitle={copy.subtitle(cashierTabCount(counts, tab) ?? items?.length ?? 0)}>
+      <CashierRangeBar
+        player={player}
+        onPlayer={pickPlayer}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onDateFrom={setDateFrom}
+        onDateTo={setDateTo}
+        onReset={
+          player || rangeChanged
+            ? () => {
+                const t = localDateISO();
+                setPlayer(null);
+                setDateFrom(t);
+                setDateTo(t);
+              }
+            : undefined
+        }
+      />
+      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+        Payment deposits
+        {player && (
+          <span className="normal-case tracking-normal text-slate-400">
+            {' · '}
+            {playerLabel(player)} · {dateFrom ? fmtDateOnly(dateFrom) : 'all time'}
+            {dateTo && dateTo !== dateFrom ? ` to ${fmtDateOnly(dateTo)}` : ''}
+          </span>
+        )}
+      </p>
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Total sum"
-          value={inr(sums?.total ?? 0)}
-          icon={Wallet}
-          accent="brand"
-          hint={`${(counts?.pending ?? 0) + (counts?.approved ?? 0) + (counts?.rejected ?? 0)} deposits`}
-        />
-        <StatCard
-          label="Pending sum"
-          value={inr(sums?.pending ?? 0)}
-          icon={Clock}
-          accent="amber"
-          hint={`${counts?.pending ?? 0} awaiting`}
-        />
-        <StatCard
-          label="Approved sum"
-          value={inr(sums?.approved ?? 0)}
-          icon={CheckCircle2}
-          accent="emerald"
-          hint={`${counts?.approved ?? 0} credited`}
-        />
-        <StatCard
-          label="Rejected sum"
-          value={inr(sums?.rejected ?? 0)}
-          icon={XCircle}
-          accent="rose"
-          hint={`${counts?.rejected ?? 0} rejected`}
-        />
+        {cards.map((card) => (
+          <StatCard key={card.label} {...card} />
+        ))}
+      </div>
+      {/* Never part of the payment totals above: money an admin added to or
+          took from a wallet by hand, per wallet and direction. */}
+      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+        Manual adjustments · not deposits
+      </p>
+      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {MANUAL_ADJUSTMENT_KINDS.map((k) => {
+          const deduction = k.value.endsWith('_deduction');
+          const bonus = k.value.startsWith('bonus');
+          const entry = manual?.[k.value];
+          const net = manual?.net?.[bonus ? 'bonus_money' : 'real_money'] ?? 0;
+          return (
+            <StatCard
+              key={k.value}
+              label={k.short}
+              value={`${deduction ? '−' : '+'}${inr(Math.abs(entry?.amount ?? 0))}`}
+              icon={deduction ? MinusCircle : PlusCircle}
+              accent={deduction ? (bonus ? 'amber' : 'rose') : bonus ? 'indigo' : 'emerald'}
+              hint={
+                deduction
+                  ? `${entry?.count ?? 0} adjustments · net ${net < 0 ? '−' : '+'}${inr(Math.abs(net))}`
+                  : `${entry?.count ?? 0} adjustments`
+              }
+            />
+          );
+        })}
       </div>
       <CashierTabs tab={tab} onChange={setTab} counts={counts} />
       <DataTable
@@ -335,19 +510,24 @@ export default function AdminDepositsPage() {
         rows={items}
         loading={loading}
         searchable
-        searchKeys={['username', 'full_name', 'reference_number', 'affiliate_name']}
+        searchKeys={[
+          'username',
+          'full_name',
+          'reference_number',
+          'affiliate_name',
+          'adjusted_by',
+          'cashier_category_label',
+        ]}
         searchPlaceholder="Search deposits…"
         noun="deposit"
         pageSize={15}
         emptyIcon={ArrowDownToLine}
         emptyMessage={copy.empty}
         emptyHint={copy.hint}
-        filterActive={dateFrom !== today || dateTo !== today || tab !== 'pending'}
+        filterActive={tab !== 'pending' || !!category}
         onFilterClear={() => {
-          const t = localDateISO();
-          setDateFrom(t);
-          setDateTo(t);
           setTab('pending');
+          setCategory('');
         }}
         filters={
           <>
@@ -362,19 +542,16 @@ export default function AdminDepositsPage() {
                 ))}
               </Select>
             </Field>
-            <Field label="Created">
-              <div className="grid grid-cols-2 gap-2">
-                <Input
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => setDateFrom(e.target.value)}
-                />
-                <Input
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => setDateTo(e.target.value)}
-                />
-              </div>
+            {/* Manual adjustments are always completed, so they sit under
+                Approved (and All). */}
+            <Field label="Category">
+              <Select value={category} onChange={(e) => setCategory(e.target.value)}>
+                {CASHIER_CATEGORY_OPTIONS.map(({ value, label }) => (
+                  <option key={value || 'all'} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
             </Field>
           </>
         }

@@ -2,10 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import {
-  Button, ErrorState, Field, Input, Select, StatusBadge, Toggle, inr, toast, useAdminData,
+  Button, ErrorState, Field, Input, Select, StatusBadge, Toggle, fmtDate, fmtDateOnly, inr, toast, useAdminData,
 } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
 import { AlertTriangle, Loader2, Save } from 'lucide-react';
+
+// Plain YYYY-MM-DD dates from the API, anchored in IST like the rest of the console.
+const day = (iso) => fmtDateOnly(`${iso}T00:00:00+05:30`);
 
 const card = 'rounded-xl border border-slate-800 bg-slate-900 p-5';
 
@@ -28,6 +31,7 @@ export default function AdvancedTab({ affiliateId }) {
         revshareBasis: data.revshare_basis,
         tierLocked: data.tier_locked,
         website: data.website,
+        transactionsExport: data.transactions_export,
       });
     }
   }, [data]);
@@ -83,7 +87,7 @@ export default function AdvancedTab({ affiliateId }) {
       <div className="grid items-start gap-5 lg:grid-cols-3">
         <div className={card}>
           <h4 className="mb-3 font-semibold text-white">Revenue-share basis</h4>
-          <Field label="Calculate revenue share on" hint="Takes effect from the next commission run. Days already posted are not recalculated.">
+          <Field label="Calculate revenue share on" hint="Takes effect from the next commission run, which also reworks the open commission period. Commission already approved or paid is not recalculated.">
             <Select value={form.revshareBasis} onChange={(e) => set('revshareBasis', e.target.value)}>
               {data.basis_options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </Select>
@@ -91,7 +95,7 @@ export default function AdvancedTab({ affiliateId }) {
           {basisChanged && (
             <p className="mt-2 text-xs text-amber-300">
               The affiliate is notified when you save. NGR is the programme standard
-              (deposits − withdrawals − claimed bonus − player net winnings); the others are per-partner exceptions.
+              (GGR − bonuses − provider fees − payment costs); the others are per-partner exceptions.
             </p>
           )}
         </div>
@@ -107,6 +111,22 @@ export default function AdvancedTab({ affiliateId }) {
           <div className="mt-4">
             <Toggle checked={Boolean(form.tierLocked)} onChange={(v) => set('tierLocked', v)} label="Lock tier and terms (never moved automatically)" />
           </div>
+        </div>
+
+        <div className={card}>
+          <h4 className="mb-3 font-semibold text-white">Transaction report</h4>
+          <Field
+            label="Downloads (CSV)"
+            hint="The affiliate always sees their own players' deposits and withdrawals in the portal. This decides only whether they can download them."
+          >
+            <Select value={form.transactionsExport ?? 'default'} onChange={(e) => set('transactionsExport', e.target.value)}>
+              <option value="default">
+                Programme default ({data.transactions_export_default ? 'allowed' : 'not allowed'})
+              </option>
+              <option value="allow">Allowed for this affiliate</option>
+              <option value="block">Not allowed for this affiliate</option>
+            </Select>
+          </Field>
         </div>
 
         <div className={card}>
@@ -134,7 +154,16 @@ export default function AdvancedTab({ affiliateId }) {
               <dt className="text-slate-400">Deposits / withdrawals</dt><dd className="text-white">{inr(live.stats.deposits)} / {inr(live.stats.withdrawals)}</dd>
               <dt className="text-slate-400">Turnover / GGR</dt><dd className="text-white">{inr(live.stats.turnover)} / {inr(live.stats.ggr)}</dd>
               <dt className="text-slate-400">Base ({{ ngr: 'NGR', ggr: 'GGR', net_deposit: 'net deposit' }[live.basis] || live.basis})</dt><dd className="text-white">{inr(live.estimate.base)}</dd>
-              <dt className="text-slate-400">Carry-forward</dt><dd className="text-white">{inr(live.estimate.carry_forward)}</dd>
+              {live.period && !live.period.single_day && (
+                <>
+                  <dt className="text-slate-400">Commission period</dt>
+                  <dd className="text-white">{day(live.period.start)} – {day(live.period.end)}</dd>
+                  <dt className="text-slate-400">NGR earlier in the period</dt>
+                  <dd className={Number(live.estimate.period_ngr_before) < 0 ? 'text-rose-400' : 'text-white'}>{inr(live.estimate.period_ngr_before)}</dd>
+                  <dt className="text-slate-400">NGR this period</dt>
+                  <dd className={Number(live.estimate.period_ngr) < 0 ? 'text-rose-400' : 'text-white'}>{inr(live.estimate.period_ngr)}</dd>
+                </>
+              )}
               <dt className="text-slate-400">Estimated commission</dt><dd className="font-bold text-emerald-400">{inr(live.estimate.total)}</dd>
             </dl>
           ) : (

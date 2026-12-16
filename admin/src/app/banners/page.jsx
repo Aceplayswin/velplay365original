@@ -10,17 +10,21 @@ import {
   Button,
   Modal,
   Field,
-  Input,
   Toggle,
-  ImageUploadField,
   toast,
   useAdminData,
 } from '@/components/admin/AdminShell';
+import {
+  CardFormFields,
+  cardFieldsFromRow,
+  emptyCardFields,
+  isSplit,
+  layoutColumn,
+  validateCardFields,
+} from '@/components/admin/SplitLayoutFields';
 
 const emptyBanner = {
-  title: '',
-  image_url: '',
-  link_url: '',
+  ...emptyCardFields,
   sort_order: 0,
   status: 'active',
 };
@@ -46,8 +50,9 @@ export default function AdminBannersPage() {
 
   const save = async (e) => {
     e.preventDefault();
-    if (!form.image_url) {
-      toast.error('A banner image is required');
+    const problem = validateCardFields(form, 'banner');
+    if (problem) {
+      toast.error(problem);
       return;
     }
     setBusy(true);
@@ -165,10 +170,16 @@ export default function AdminBannersPage() {
               <ImageIcon className="h-4 w-4 text-slate-600" />
             )}
           </span>
-          <p className="font-medium text-white">{r.title || <span className="text-slate-500">Untitled</span>}</p>
+          <div className="min-w-0">
+            <p className="font-medium text-white">{r.title || <span className="text-slate-500">Untitled</span>}</p>
+            {isSplit(r.layout) && r.description && (
+              <p className="max-w-[260px] truncate text-xs text-slate-500">{r.description}</p>
+            )}
+          </div>
         </div>
       ),
     },
+    layoutColumn,
     {
       key: 'link_url',
       label: 'Links to',
@@ -208,9 +219,7 @@ export default function AdminBannersPage() {
             icon={Pencil}
             onClick={() => {
               setForm({
-                title: r.title || '',
-                image_url: r.image_url || '',
-                link_url: r.link_url || '',
+                ...cardFieldsFromRow(r),
                 sort_order: r.sort_order ?? 0,
                 status: r.status,
               });
@@ -238,7 +247,7 @@ export default function AdminBannersPage() {
         rows={ordered}
         loading={loading}
         searchable
-        searchKeys={['title', 'link_url']}
+        searchKeys={['title', 'description', 'link_url']}
         searchPlaceholder="Search banners…"
         noun="banner"
         emptyIcon={ImageIcon}
@@ -258,19 +267,14 @@ export default function AdminBannersPage() {
         }
       >
         <form id="banner-form" onSubmit={save} className="grid gap-4">
-          <ImageUploadField
-            id="banner-image"
-            label="Banner image"
-            value={form.image_url}
-            onChange={(url) => setForm({ ...form, image_url: url })}
-            placeholder="https://… (wide image, e.g. 1600×400)"
+          <CardFormFields
+            form={form}
+            setForm={setForm}
+            noun="banner"
+            imageId="banner-image"
+            imagePlaceholder={isSplit(form.layout) ? 'https://… (e.g. 1200×750)' : 'https://… (wide image, e.g. 1600×600)'}
+            linkLabel="Link URL (optional — leave blank for a non-clickable banner)"
           />
-          <Field label="Title (internal label, optional)">
-            <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Welcome offer" />
-          </Field>
-          <Field label="Link URL (optional — leave blank for a non-clickable banner)">
-            <Input value={form.link_url} onChange={(e) => setForm({ ...form, link_url: e.target.value })} placeholder="/register or https://…" />
-          </Field>
           <Field label="Visibility">
             <Toggle
               checked={form.status === 'active'}

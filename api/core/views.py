@@ -15,7 +15,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from core import (
+    admin_notifications,
     admin_services,
+    bank_accounts,
     bonus_services,
     game_admin_services,
     game_logging,
@@ -28,8 +30,10 @@ from core.geo import detect_geo_from_ip
 from core.ip_tracking import IpBlocked, enforce_ip, get_client_ip, record_login
 from core.middleware import require_auth
 from core.models import GameRound, Transaction, User, UserSetting, Wallet
+from core.repositories import GAME_TYPES
 from core.schema_errors import (
-    BONUSES_SCHEMA_MESSAGE, is_missing_column_error, schema_error_response,
+    BONUSES_SCHEMA_MESSAGE, PLAYER_BANK_ACCOUNTS_SCHEMA_MESSAGE,
+    is_missing_column_error, schema_error_response,
 )
 from services.branding import get_branding
 from tenants.state import DEMO_DB_ALIAS, get_current_db, use_db
@@ -477,12 +481,60 @@ def wallet_withdraw(request):
             float(body['amount']),
             body['paymentMethod'],
             body.get('destination'),
+            # A saved account (core.bank_accounts) in place of typed details.
+            bank_account_id=body.get('bankAccountId'),
         )
         return JsonResponse(result, status=201)
+    except bank_accounts.BankAccountNotFound as e:
+        return _error_response(e, 404)
     except (KeyError, json.JSONDecodeError) as e:
         return _error_response(e)
     except ValueError as e:
         return _error_response(e)
+    except (OperationalError, ProgrammingError) as e:
+        if is_missing_column_error(e):
+            return schema_error_response(503, PLAYER_BANK_ACCOUNTS_SCHEMA_MESSAGE)
+        raise
+
+
+@csrf_exempt
+@require_auth(['user'])
+@require_http_methods(['GET', 'POST'])
+def wallet_bank_accounts(request):
+    """The player's saved withdrawal bank accounts: list them, or save one."""
+    try:
+        if request.method == 'GET':
+            return JsonResponse(bank_accounts.list_accounts(request.auth.sub))
+        return JsonResponse(
+            bank_accounts.create_account(request.auth.sub, _json_body(request)),
+            status=201,
+        )
+    except ValueError as e:  # includes json.JSONDecodeError
+        return _error_response(e)
+    except (OperationalError, ProgrammingError) as e:
+        if is_missing_column_error(e):
+            return schema_error_response(503, PLAYER_BANK_ACCOUNTS_SCHEMA_MESSAGE)
+        raise
+
+
+@csrf_exempt
+@require_auth(['user'])
+@require_http_methods(['PATCH', 'DELETE'])
+def wallet_bank_account_detail(request, account_id):
+    try:
+        if request.method == 'DELETE':
+            return JsonResponse(bank_accounts.delete_account(request.auth.sub, account_id))
+        return JsonResponse(
+            bank_accounts.update_account(request.auth.sub, account_id, _json_body(request))
+        )
+    except bank_accounts.BankAccountNotFound as e:
+        return _error_response(e, 404)
+    except ValueError as e:
+        return _error_response(e)
+    except (OperationalError, ProgrammingError) as e:
+        if is_missing_column_error(e):
+            return schema_error_response(503, PLAYER_BANK_ACCOUNTS_SCHEMA_MESSAGE)
+        raise
 
 
 @require_auth(['user'])
@@ -734,10 +786,27 @@ def games_launch(request):
 @require_auth(['user'])
 @require_http_methods(['GET'])
 def games_history(request):
-    """Paginated play/session history for the current user."""
+    """Paginated play/session history for the current user; ``?type=casino``
+    or ``?type=sports`` keeps one side only."""
     limit = int(request.GET.get('limit', 40))
     offset = int(request.GET.get('offset', 0))
-    return JsonResponse(game_services.get_play_history(request.auth.sub, limit, offset))
+    try:
+        game_type = _bet_game_type(request)
+    except ValueError as e:
+        return _error_response(e)
+    return JsonResponse(
+        game_services.get_play_history(request.auth.sub, limit, offset, game_type)
+    )
+
+
+def _bet_game_type(request):
+    """Bet history's ``?type=``: casino, sports, or all (empty)."""
+    raw = (request.GET.get('type') or '').strip().lower()
+    if raw in ('', 'all'):
+        return None
+    if raw not in GAME_TYPES:
+        raise ValueError('type must be casino, sports or all.')
+    return raw
 
 
 @require_auth(['user'])
@@ -758,8 +827,13 @@ def games_session_rounds(request, session_uid):
 @require_auth(['user'])
 @require_http_methods(['GET'])
 def games_pnl(request):
-    """Aggregate betting profit/loss for the current user."""
-    return JsonResponse(game_services.get_user_pnl(request.auth.sub))
+    """Aggregate betting profit/loss for the current user, for one game type
+    with ``?type=casino`` or ``?type=sports``."""
+    try:
+        game_type = _bet_game_type(request)
+    except ValueError as e:
+        return _error_response(e)
+    return JsonResponse(game_services.get_user_pnl(request.auth.sub, game_type))
 
 
 @require_http_methods(['GET'])
@@ -1054,6 +1128,9 @@ def admin_deposits_pending(request):
             limit=_query_limit(request),
             date_from=_parse_date(request.GET.get('dateFrom') or request.GET.get('from')),
             date_to=_parse_date(request.GET.get('dateTo') or request.GET.get('to')),
+            # Regular deposits, every manual adjustment, or one manual kind.
+            category=request.GET.get('category') or None,
+            user_id=_cashier_player(request),
         )
     except ValueError as e:
         return _error_response(e)
@@ -1063,13 +1140,18 @@ def admin_deposits_pending(request):
 @require_auth(['admin'])
 @require_http_methods(['GET'])
 def admin_deposits_counts(request):
-    return JsonResponse(
-        admin_services.count_cashier_requests(
-            Transaction.TxType.DEPOSIT,
-            date_from=_parse_date(request.GET.get('dateFrom') or request.GET.get('from')),
-            date_to=_parse_date(request.GET.get('dateTo') or request.GET.get('to')),
+    try:
+        return JsonResponse(
+            admin_services.count_cashier_requests(
+                Transaction.TxType.DEPOSIT,
+                date_from=_parse_date(request.GET.get('dateFrom') or request.GET.get('from')),
+                date_to=_parse_date(request.GET.get('dateTo') or request.GET.get('to')),
+                category=request.GET.get('category') or None,
+                user_id=_cashier_player(request),
+            )
         )
-    )
+    except ValueError as e:
+        return _error_response(e)
 
 
 @csrf_exempt
@@ -1523,15 +1605,19 @@ def admin_settings_update(request, setting_key):
 @require_auth(['admin'])
 @require_http_methods(['POST'])
 def admin_wallet_adjust(request, user_id):
+    """Manual add/deduct. ``wallet_category`` (real_money / bonus_money) is
+    required: the old ``balance_type`` field defaulted to main, which is how
+    bonus money ended up in the real-money wallet, so it is not read any more."""
     try:
         body = _json_body(request)
         return JsonResponse(
             admin_services.wallet_adjustment(
                 user_id,
-                float(body['amount']),
+                body['amount'],
                 body.get('notes', ''),
-                body.get('balance_type', 'main'),
-                request.auth.sub,
+                body.get('wallet_category'),
+                admin_id=request.auth.sub,
+                ip=get_client_ip(request),
             )
         )
     except Wallet.DoesNotExist:
@@ -1632,6 +1718,25 @@ def admin_access_me(request):
 
 @require_auth(['admin'])
 @require_http_methods(['GET'])
+def admin_notifications_feed(request):
+    """New deposits, withdrawals and applications, polled by the open console.
+
+    ``after`` is the ``now`` of the previous answer (epoch ms); leave it out on
+    the first call. ``summary=1`` counts what arrived while the console was
+    closed instead of listing it. See core/admin_notifications.py.
+    """
+    try:
+        after = admin_notifications.parse_cursor(request.GET.get('after'))
+    except ValueError as e:
+        return _error_response(e)
+    summary = request.GET.get('summary') in ('1', 'true')
+    return JsonResponse(
+        admin_notifications.feed(request.auth.sub, after=after, summary=summary)
+    )
+
+
+@require_auth(['admin'])
+@require_http_methods(['GET'])
 def admin_staff(request):
     return JsonResponse(admin_services.list_admin_users_list(), safe=False)
 
@@ -1680,7 +1785,8 @@ def admin_report_export(request, kind):
     date_to = _parse_date(request.GET.get('to'))
     member_id = (request.GET.get('memberId') or '').strip() or None
     try:
-        header, rows = admin_services.build_report(
+        # Deposits (and manual adjustments) add a Totals sheet to the xlsx.
+        sheets = admin_services.build_report_sheets(
             kind, date_from, date_to, member_id=member_id,
         )
     except ValueError as e:
@@ -1689,8 +1795,9 @@ def admin_report_export(request, kind):
     from core import data_export
     name = f'{kind}-{data_export.export_stamp()}'
     if fmt == 'csv':
+        _, header, rows = sheets[0]
         return _csv_response(name, header, rows)
-    return _xlsx_response(name, [(kind, header, rows)])
+    return _xlsx_response(name, sheets)
 
 
 @require_auth(['admin'])
@@ -1778,6 +1885,7 @@ def admin_withdrawals_pending(request):
             date_to=_parse_date(request.GET.get('dateTo') or request.GET.get('to')),
             # Admins read withdrawals latest-first, pending tab included.
             pending_oldest_first=False,
+            user_id=_cashier_player(request),
         )
     except ValueError as e:
         return _error_response(e)
@@ -1787,13 +1895,17 @@ def admin_withdrawals_pending(request):
 @require_auth(['admin'])
 @require_http_methods(['GET'])
 def admin_withdrawals_counts(request):
-    return JsonResponse(
-        admin_services.count_cashier_requests(
-            Transaction.TxType.WITHDRAWAL,
-            date_from=_parse_date(request.GET.get('dateFrom') or request.GET.get('from')),
-            date_to=_parse_date(request.GET.get('dateTo') or request.GET.get('to')),
+    try:
+        return JsonResponse(
+            admin_services.count_cashier_requests(
+                Transaction.TxType.WITHDRAWAL,
+                date_from=_parse_date(request.GET.get('dateFrom') or request.GET.get('from')),
+                date_to=_parse_date(request.GET.get('dateTo') or request.GET.get('to')),
+                user_id=_cashier_player(request),
+            )
         )
-    )
+    except ValueError as e:
+        return _error_response(e)
 
 
 @csrf_exempt
@@ -1890,6 +2002,17 @@ def admin_data_catalog(request):
         'tables': data_export.list_tables(),
         'combos': data_export.list_combos(),
     })
+
+
+def _cashier_player(request):
+    """The Deposits and Withdrawals pages' optional ``?userId=``: one player."""
+    raw = (request.GET.get('userId') or '').strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError('userId must be a player ID (a whole number).')
 
 
 def _query_limit(request):

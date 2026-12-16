@@ -137,7 +137,8 @@ def _get_auth(info: Info):
     """Resolve the request's auth, rejecting a token superseded by a newer
     login elsewhere (see core/middleware.py:require_auth — this mirrors that
     check for the GraphQL surface, which bypasses the REST decorator). Players
-    only — admins may hold several concurrent sessions.
+    only: a superseded admin token never reaches here, because
+    JWTAuthenticationMiddleware leaves ``request.auth`` empty for it.
 
     Other roles get no identity here. Their ``sub`` is an id in their own table
     (affiliates, agents, affiliate_managers), and the resolvers below read it as

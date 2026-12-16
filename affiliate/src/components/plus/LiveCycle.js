@@ -1,8 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import Link from 'next/link';
-import { Gamepad2, RefreshCw, Trophy, Zap } from 'lucide-react';
+import { RefreshCw, Trophy, Zap } from 'lucide-react';
 import { useAffiliate } from '../../context/AffiliateContext';
 import { fmtDate, fmtTime, inr, num, relativeTime } from '../../lib/format';
 import {
@@ -28,6 +27,12 @@ function Figure({ name, value, note }) {
   );
 }
 
+/** Rupees with the minus sign in front of the symbol: −₹500, not ₹-500. */
+function money(value) {
+  const n = Number(value || 0);
+  return n < 0 ? `−${inr(-n)}` : inr(n);
+}
+
 /** One line of the commission working: an operator, a name and an amount. */
 function Line({ op, name, value, strong, rule }) {
   return (
@@ -37,7 +42,7 @@ function Line({ op, name, value, strong, rule }) {
         {name}
       </dt>
       <dd className={`tabular-nums ${strong ? 'font-semibold text-slate-900 dark:text-slate-100' : 'text-slate-700 dark:text-slate-200'}`}>
-        {inr(value)}
+        {money(value)}
       </dd>
     </div>
   );
@@ -45,8 +50,8 @@ function Line({ op, name, value, strong, rule }) {
 
 /**
  * What referred players have done since the last settled day, and the
- * commission that is likely to produce. Polled by the page (it shares the
- * response with <RecentRounds>), on the programme's refresh interval.
+ * commission that is likely to produce. Polled by the page, on the
+ * programme's refresh interval.
  */
 export default function LiveCycle({ live }) {
   const { features } = useAffiliate();
@@ -55,7 +60,9 @@ export default function LiveCycle({ live }) {
   const data = live?.data;
 
   if (!features.live_estimate || !data?.enabled) return null;
-  const { stats, estimate, cycle, formula } = data;
+  const { stats, estimate, cycle, formula, period } = data;
+  // Activity earlier in a weekly or monthly commission period nets against today's.
+  const earlier = period && !period.single_day ? Number(estimate.period_ngr_before || 0) : 0;
   const revshareOn = data.commission_type !== 'cpa';
   const cpaOn = data.commission_type === 'cpa' || data.commission_type === 'hybrid' || estimate.cpa > 0;
 
@@ -140,26 +147,27 @@ export default function LiveCycle({ live }) {
           <div className="border-t border-brand-200/60 bg-brand-50/70 p-5 lg:col-span-5 lg:border-l lg:border-t-0 dark:border-brand-500/20 dark:bg-brand-500/[0.07]">
             <div className="text-[12px] font-medium text-brand-800 dark:text-brand-300">Estimated commission</div>
             <div className="mt-1 font-display text-[30px] font-bold leading-tight text-slate-900 dark:text-white">
-              {inr(estimate.total)}
+              {money(estimate.total)}
             </div>
   
             <dl className="mt-3 text-[13px]">
               {revshareOn && formula && (
                 <>
-                  <Line name="Deposits" value={formula.deposits} />
-                  <Line op="−" name="Withdrawals" value={formula.withdrawals} />
+                  <Line name="Gaming revenue (GGR)" value={formula.ggr} />
                   <Line op="−" name="Bonuses" value={formula.bonus} />
-                  {formula.player_net >= 0
-                    ? <Line op="−" name="Player winnings" value={formula.player_net} />
-                    : <Line op="+" name="Player losses" value={-formula.player_net} />}
+                  <Line op="−" name="Provider fees" value={formula.provider_fees} />
+                  <Line op="−" name="Payment costs" value={formula.payment_costs} />
                   <Line op="=" name="Net gaming revenue" value={estimate.base} strong rule />
                 </>
               )}
               {revshareOn && !formula && (
                 <Line name={data.basis_label || 'Revenue'} value={estimate.base} strong />
               )}
-              {revshareOn && estimate.carry_forward > 0 && (
-                <Line op="−" name="Earlier loss carried over" value={estimate.carry_forward} />
+              {revshareOn && earlier !== 0 && (
+                <>
+                  <Line op={earlier < 0 ? '−' : '+'} name="Earlier this commission period" value={Math.abs(earlier)} />
+                  <Line op="=" name="This period so far" value={estimate.period_ngr} strong rule />
+                </>
               )}
               {revshareOn && <Line name={`Your ${data.rate}% share`} value={estimate.revshare} strong />}
               {cpaOn && <Line op={revshareOn ? '+' : undefined} name="CPA this cycle" value={estimate.cpa} strong={!revshareOn} />}
@@ -170,6 +178,11 @@ export default function LiveCycle({ live }) {
                 Revenue counts only your {num(stats.eligible_players)} qualified players, so it can differ from the activity totals.
               </p>
             )}
+            {revshareOn && Number(estimate.revshare) < 0 && (
+              <p className="mt-2 text-[12px] text-slate-500 dark:text-slate-400">
+                Losses today lower the commission already estimated for earlier in this period. A period below zero pays nothing.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -178,69 +191,6 @@ export default function LiveCycle({ live }) {
 }
 
 /** Settled outcome, said from the player's side so "won" never reads as yours. */
-function result(round) {
-  if (round.outcome === 'pending') return 'Pending';
-  if (round.outcome === 'push') return 'Stake returned';
-  const net = (Number(round.win) || 0) - (Number(round.bet) || 0);
-  return net >= 0 ? `Player won ${inr(net)}` : `Player lost ${inr(-net)}`;
-}
-
-export function RecentRounds({ live }) {
-  const { features } = useAffiliate();
-  const rounds = live?.data?.recent_rounds;
-  if (!features.player_bets || !live?.data?.enabled || !rounds?.length) return null;
-
-  const th = 'px-4 py-2.5 text-[12px] font-medium text-slate-500 dark:text-slate-400';
-  return (
-    <Section
-      title="Recent player rounds"
-      icon={Gamepad2}
-      description="The latest game rounds from your referred players"
-      actions={
-        <Link
-          href="/player-activity"
-          className="rounded-lg border border-slate-200 px-3 py-1.5 text-[13px] font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-        >
-          View all activity
-        </Link>
-      }
-      className="overflow-hidden"
-    >
-      <div className="mt-4 overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-left">
-          <thead className="border-y border-slate-100 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-950/40">
-            <tr>
-              <th scope="col" className={`${th} pl-5`}>Game</th>
-              <th scope="col" className={th}>Player</th>
-              <th scope="col" className={`${th} text-right`}>Bet</th>
-              <th scope="col" className={`${th} text-right`}>Result</th>
-              <th scope="col" className={`${th} text-right`}>Your est. share</th>
-              <th scope="col" className={`${th} pr-5 text-right`}>When</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 text-[13px] dark:divide-slate-800">
-            {rounds.map((r) => (
-              <tr key={r.id}>
-                <td className="py-3 pl-5 pr-4">
-                  <div className="font-semibold text-slate-900 dark:text-slate-100">{r.game}</div>
-                  <div className="max-w-[200px] truncate font-mono text-[11px] text-slate-400" title={r.round_ref}>{r.round_ref}</div>
-                </td>
-                <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{r.username}</td>
-                <td className="px-4 py-3 text-right tabular-nums text-slate-700 dark:text-slate-200">{inr(r.bet)}</td>
-                <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-200">{result(r)}</td>
-                <td className="px-4 py-3 text-right tabular-nums font-medium text-slate-900 dark:text-slate-100">
-                  {r.est_share == null ? '—' : r.est_share < 0 ? `−${inr(-r.est_share)}` : inr(r.est_share)}
-                </td>
-                <td className="py-3 pl-4 pr-5 text-right text-slate-400">{relativeTime(r.created_at)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Section>
-  );
-}
-
 export function TierProgress() {
   const { overview } = useAffiliate();
   const tier = overview?.tier;

@@ -10,6 +10,7 @@ import { inr } from '../../../../lib/format';
 import EarningsFilters from './_components/EarningsFilters';
 import EarningsTable from './_components/EarningsTable';
 import StatementsModal from './_components/StatementsModal';
+import CommissionStatements from './_components/CommissionStatements';
 
 const PAGE_SIZE = 25;
 
@@ -146,6 +147,9 @@ export default function EarningsPage() {
           noun="entry"
         />
       </DataState>
+
+      {/* Revenue-share working, one statement per commission period */}
+      {summary?.commission_type !== 'cpa' && <CommissionStatements />}
 
       {/* Download statement modal */}
       {showExportModal && (

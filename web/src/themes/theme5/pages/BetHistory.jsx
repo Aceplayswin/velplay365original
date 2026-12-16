@@ -7,6 +7,9 @@
 //
 // A session the provider has not resolved yet reads "Pending", never a loss —
 // sportsbook stakes are only a result once the official outcome arrives.
+//
+// All / Casino / Sports tabs ask both endpoints for one side (?type=), so the
+// summary cards always describe the sessions listed under them.
 
 import { Fragment, useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -21,9 +24,16 @@ const inr = (n) => `₹${Number(n ?? 0).toLocaleString('en-IN')}`;
 // The sportsbook's own bet id; casino rounds have none and show the round id.
 const betId = (rd) => rd.bet_id || rd.game_round || rd.serial_number;
 
+const GAME_TABS = [
+  { value: 'all', label: 'All', empty: 'No bets yet.' },
+  { value: 'casino', label: 'Casino', empty: 'No casino bets yet.' },
+  { value: 'sports', label: 'Sports', empty: 'No sports bets yet.' },
+];
+
 export default function Theme5BetHistory() {
   const router = useRouter();
   const token = useAuthStore((s) => s.token);
+  const [kind, setKind] = useState('all');
   const [records, setRecords] = useState([]);
   const [pnl, setPnl] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -38,9 +48,12 @@ export default function Theme5BetHistory() {
       return;
     }
     let active = true;
+    setLoading(true);
+    setExpanded(null);
+    const type = kind === 'all' ? '' : `type=${kind}`;
     Promise.all([
-      api('/api/v1/games/history?limit=50').catch(() => ({ records: [] })),
-      api('/api/v1/games/pnl').catch(() => null),
+      api(`/api/v1/games/history?limit=50${type ? `&${type}` : ''}`).catch(() => ({ records: [] })),
+      api(`/api/v1/games/pnl${type ? `?${type}` : ''}`).catch(() => null),
     ])
       .then(([hist, p]) => {
         if (!active) return;
@@ -51,7 +64,7 @@ export default function Theme5BetHistory() {
     return () => {
       active = false;
     };
-  }, [token, router]);
+  }, [token, router, kind]);
 
   const toggle = async (sessionUid) => {
     if (expanded === sessionUid) {
@@ -79,11 +92,33 @@ export default function Theme5BetHistory() {
 
   return (
     <div className="mx-auto max-w-[1100px] px-3 py-4 sm:py-6">
-      <div className="flex overflow-hidden rounded-lg bg-white shadow-sm">
-        <div className="theme5-tab py-2.5 pl-4">
+      <div className="flex items-stretch overflow-hidden rounded-lg bg-white shadow-sm">
+        <div className="theme5-tab flex items-center py-2.5 pl-4">
           <h1 className="whitespace-nowrap text-sm font-black uppercase tracking-wide text-white sm:text-base">
             Bet History
           </h1>
+        </div>
+        <div
+          role="tablist"
+          aria-label="Game type"
+          className="flex flex-1 items-center gap-1 overflow-x-auto px-3 sm:px-4"
+        >
+          {GAME_TABS.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={kind === t.value}
+              onClick={() => setKind(t.value)}
+              className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-black uppercase tracking-wide transition sm:text-sm ${
+                kind === t.value
+                  ? 'bg-[#eff4ff] text-[#1d4ed8]'
+                  : 'text-[#64748b] hover:bg-[#eff4ff] hover:text-[#1d4ed8]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
       <p className="mt-3 text-sm text-[var(--t5-muted)]">
@@ -129,7 +164,7 @@ export default function Theme5BetHistory() {
         </T5Card>
       ) : records.length === 0 ? (
         <T5Card className="px-4 py-12 text-center text-sm text-[var(--t5-muted)]">
-          No bets yet.{' '}
+          {GAME_TABS.find((t) => t.value === kind)?.empty}{' '}
           <Link href="/" className="font-bold text-[var(--t5-blue)] hover:underline">
             Explore games
           </Link>

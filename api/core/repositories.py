@@ -127,6 +127,47 @@ def sports_category_slugs() -> frozenset:
     )
 
 
+# Bet history's game types. Sports is every sports-flagged vertical; casino is
+# everything else.
+GAME_TYPES = ('casino', 'sports')
+
+
+def _sports_game(prefix: str = '') -> Q:
+    """``<prefix>game`` is in a sports vertical, by slug or by flag, so a
+    stale slug still files correctly after an admin retags the vertical."""
+    return (Q(**{f'{prefix}game__category__in': list(sports_category_slugs())})
+            | Q(**{f'{prefix}game__category_ref__is_sports': True}))
+
+
+def _sports_game_uids():
+    return Game.objects.filter(
+        Q(category__in=list(sports_category_slugs())) | Q(category_ref__is_sports=True)
+    ).values_list('game_uid', flat=True)
+
+
+def sports_session_q() -> Q:
+    """Sports game sessions. A session whose catalog game was deleted still
+    files by the game uid it launched."""
+    return _sports_game() | (Q(game__isnull=True) & Q(game_uid__in=_sports_game_uids()))
+
+
+def sports_round_q() -> Q:
+    """Sports rounds, by the round's game, else its session's, else the uid."""
+    return _sports_game() | (
+        Q(game__isnull=True)
+        & (_sports_game('session__') | Q(game_uid__in=_sports_game_uids()))
+    )
+
+
+def by_game_type(qs, game_type: str | None, sports_q: Q):
+    """Narrow ``qs`` to one of GAME_TYPES; None or '' keeps every row."""
+    if game_type == 'sports':
+        return qs.filter(sports_q)
+    if game_type == 'casino':
+        return qs.exclude(sports_q)
+    return qs
+
+
 class GameRepository:
     @staticmethod
     def get_active_by_uid(game_uid: str) -> Game | None:
@@ -267,20 +308,24 @@ class GameSessionRepository:
         return qs.filter(Q(rounds_count__gt=0) | Q(total_bet__gt=0))
 
     @staticmethod
-    def list_for_user(user_id: int, limit: int, offset: int) -> list[GameSession]:
+    def _for_user(user_id: int, game_type: str | None = None):
+        return by_game_type(
+            GameSessionRepository._played(GameSession.objects.filter(user_id=user_id)),
+            game_type, sports_session_q(),
+        )
+
+    @staticmethod
+    def list_for_user(user_id: int, limit: int, offset: int,
+                      game_type: str | None = None) -> list[GameSession]:
         return list(
-            GameSessionRepository._played(
-                GameSession.objects.filter(user_id=user_id)
-            )
+            GameSessionRepository._for_user(user_id, game_type)
             .select_related('game')
             .order_by('-updated_at')[offset : offset + limit]
         )
 
     @staticmethod
-    def count_for_user(user_id: int) -> int:
-        return GameSessionRepository._played(
-            GameSession.objects.filter(user_id=user_id)
-        ).count()
+    def count_for_user(user_id: int, game_type: str | None = None) -> int:
+        return GameSessionRepository._for_user(user_id, game_type).count()
 
     @staticmethod
     def get_for_user(user_id: int, session_uid: str) -> GameSession | None:
@@ -329,21 +374,8 @@ class GameSessionRepository:
             qs = qs.filter(created_at__date__lte=date_to)
         if game_type:
             gt = game_type.strip().lower()
-            slugs = list(sports_category_slugs())
-            sports_q = (
-                Q(game__category__in=slugs)
-                | Q(game__category_ref__is_sports=True)
-                | (
-                    Q(game__isnull=True)
-                    & Q(game_uid__in=Game.objects.filter(
-                        Q(category__in=slugs) | Q(category_ref__is_sports=True)
-                    ).values_list('game_uid', flat=True))
-                )
-            )
-            if gt == 'sports':
-                qs = qs.filter(sports_q)
-            elif gt == 'casino':
-                qs = qs.exclude(sports_q)
+            if gt in GAME_TYPES:
+                qs = by_game_type(qs, gt, sports_session_q())
             else:
                 qs = qs.filter(
                     Q(game__category=game_type)
@@ -733,16 +765,18 @@ class GameRoundRepository:
         )
 
     @staticmethod
-    def user_pnl(user_id: int) -> dict:
-        agg = GameRound.objects.filter(user_id=user_id).aggregate(
+    def user_pnl(user_id: int, game_type: str | None = None) -> dict:
+        rounds = by_game_type(
+            GameRound.objects.filter(user_id=user_id), game_type, sports_round_q())
+        agg = rounds.aggregate(
             total_bet=Sum('bet_amount'),
             total_win=Sum('win_amount'),
             rounds=Count('id'),
         )
         bet = agg['total_bet'] or Decimal('0')
         win = agg['total_win'] or Decimal('0')
-        pending = GameRound.objects.filter(
-            user_id=user_id, settle_status=GameRound.SettleStatus.PENDING
+        pending = rounds.filter(
+            settle_status=GameRound.SettleStatus.PENDING
         ).aggregate(amount=Sum('bet_amount'), rounds=Count('id'))
         return {
             'total_bet': bet,

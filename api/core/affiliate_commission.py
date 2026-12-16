@@ -4,46 +4,66 @@ Runs once a day (or on demand from the admin console) and turns yesterday's
 player activity into ledger entries. Three kinds of money come out of it:
 
 * **revenue share** — a percentage of the net gaming revenue the affiliate's
-  referred players generated (company profit when players lose);
+  referred players generated over the commission period:
+  NGR = GGR − Bonuses − Provider fees − Payment costs (``core.affiliate_ngr``);
 * **CPA** — a one-off bounty when a referred player makes a qualifying first
   deposit;
 * **override** — the parent (level 2) cut of a sub-affiliate's earnings. It is
   taken out of the level-1 amount, not paid on top:
-  - rev-share: player loss ₹100 at 30% → ₹30; 5% override → parent ₹1.50 / child ₹28.50
+  - rev-share: NGR ₹100 at 30% → ₹30; 5% override → parent ₹1.50 / child ₹28.50
   - CPA: first deposit only, fixed bounty ₹100; 5% override → parent ₹5 / child ₹95
 
-Two decisions here matter more than the rest:
+Three decisions here matter more than the rest:
 
 **NGR comes from ``game_rounds``, not ``bets``.** The ``bets`` table has a single
 writer, the legacy ``services.place_bet``, and the live aggregator flow never
 touches it. An engine reading ``bets`` computes zero forever while appearing to
 work perfectly, which is the worst possible failure mode for money.
 
-**Idempotency is enforced by the database.** Every entry carries a computed
-``dedupe_key`` under a unique constraint. Re-running a period updates entries
-that are still pending and refuses to touch anything already approved or paid,
-so a re-run after fixing a rate corrects the future without rewriting history.
+**Revenue share is worked out per commission period**, the affiliate's
+settlement cycle (one day for daily and programme-default affiliates). Each run
+recomputes the open period from its first day through the last complete day,
+so a losing day nets against the rest of its period, and a period whose NGR is
+not positive pays nothing. Every period starts from zero. The working is kept
+in ``affiliate_commission_statements``.
+
+**Nothing is paid twice.** Every entry carries a computed ``dedupe_key`` under a
+unique constraint. A run rewrites the period's pending entries and never
+touches anything approved, paid, rejected, clawed back or edited by staff:
+those amounts are subtracted from the period's commission and only the rest is
+posted. Pending entries the period no longer supports are removed.
+
+**Staff can move a player between affiliates** (``core.affiliate_assignment``).
+Commission then splits at the moment of the change: each affiliate is paid on
+the part of the day it held the player, a re-run of an earlier day never pays
+the new affiliate for it, and the CPA bounty goes to whoever held the player at
+their first deposit.
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 
+from core import affiliate_ngr
+from core.affiliate_assignment import (held_by, reassigned_among,
+                                       snapshot_datetime, tenures_for_window)
 from core.affiliate_models import (Affiliate, AffiliateClick,
                                    AffiliateCommissionLedger,
                                    AffiliateCommissionRun, AffiliateFraudFlag,
                                    AffiliateReferral)
+from core.affiliate_ngr import allocate, day_start, pct, period_bounds
 from core.affiliate_services import (ZERO, get_program_settings, money,
                                      commission_rate_for, cpa_amount_for,
                                      override_rate_for, notify, inr,
                                      qualification_required,
                                      ensure_referrals_qualified)
-from core.models import GameRound, UserBonus
 from tenants.state import tenant_atomic
 
 logger = logging.getLogger('affiliate')
@@ -141,33 +161,6 @@ def _write_entry(*, affiliate_id, entry_type, base_kind, base_amount, rate, amou
         return 'skipped'
 
 
-def _player_ngr(user_id: int, start, end, deduct_bonus: bool) -> Decimal:
-    """Net gaming revenue for one player over one day.
-
-    Only settled rounds count. A stake on a delayed-settlement vertical (sports,
-    lottery) has no result yet, so treating it as revenue would pay commission
-    on money that might still be paid back out. It is picked up on the day it
-    settles instead, which is both correct and self-healing.
-    """
-    agg = GameRound.objects.filter(
-        user_id=user_id,
-        settle_status=GameRound.SettleStatus.SETTLED,
-        created_at__gte=start,
-        created_at__lt=end,
-    ).aggregate(stake=Sum('bet_amount'), win=Sum('win_amount'))
-
-    ggr = money(agg['stake'] or 0) - money(agg['win'] or 0)
-    if not deduct_bonus:
-        return ggr
-
-    # Bonus money is a marketing cost the product bore, not revenue it earned,
-    # so the standard NGR definition nets it off before commission is taken.
-    bonus = UserBonus.objects.filter(
-        user_id=user_id, created_at__gte=start, created_at__lt=end
-    ).aggregate(total=Sum('amount'))['total'] or 0
-    return ggr - money(bonus)
-
-
 def _revshare_basis(affiliate_id: int) -> str:
     """'ngr' unless affiliate_extras says otherwise. Fails soft to 'ngr', so a
     database without that table computes exactly what it always did."""
@@ -180,106 +173,335 @@ def _revshare_basis(affiliate_id: int) -> str:
         return 'ngr'
 
 
-def _player_formula_ngr(user_id: int, start, end) -> Decimal:
-    """NGR = deposits - withdrawals - claimed bonus - (wins - stakes), one player, one day."""
-    from core.affiliate_plus import player_formula_ngr
+# ---------------------------------------------------------------------------
+# Revenue share, per commission period
+# ---------------------------------------------------------------------------
 
-    return player_formula_ngr(user_id, start, end)
+L = AffiliateCommissionLedger
+
+# A period's entry for one player (or one parent's cut) lives under one key. If
+# that entry is already settled, further commission for the same period goes to
+# the next free slot (":2", ":3", ...), so settled money is never rewritten and
+# new money still has somewhere to go.
+MAX_SLOTS = 20
 
 
-def _player_net_deposit(user_id: int, start, end) -> Decimal:
-    """Completed deposits minus completed withdrawals for one player, one day."""
-    from core.affiliate_plus import player_net_deposit
+@dataclass(frozen=True)
+class Period:
+    start: date
+    end: date
+    through: date
+    cycle: str
 
-    return player_net_deposit(user_id, start, end)
+    @property
+    def window(self):
+        """Datetime bounds of the part of the period worked out so far."""
+        return day_start(self.start), day_start(self.through + timedelta(days=1))
 
 
-def _process_revenue_share(affiliate, referrals, period, start, end, settings,
-                           run_id, dry_run) -> tuple[int, int, Decimal]:
-    """Revenue share for one affiliate for one day."""
-    written = skipped = 0
-    total = ZERO
+def _period_key(entry_type: str, period: Period, referral_id=None,
+                source_affiliate_id=None) -> str:
+    """The entry's key. A one-day period keeps the original daily key, so an
+    affiliate settled daily lands on the same rows it always has."""
+    key = _dedupe_key(entry_type, period.start, referral_id, source_affiliate_id)
+    if period.end != period.start:
+        key = f'{key}:p{period.end:%Y%m%d}'
+    return key
 
+
+def _slot_keys(base_key: str) -> list[str]:
+    return [base_key] + [f'{base_key}:{n}' for n in range(2, MAX_SLOTS + 1)]
+
+
+def _is_open(entry) -> bool:
+    """A calculated entry the engine may still rewrite or remove."""
+    return (entry.status == L.Status.PENDING
+            and not (entry.notes or '').startswith(EDITED_NOTE_PREFIX))
+
+
+def _free_slot(base_key: str, rows_by_key: dict) -> str | None:
+    for key in _slot_keys(base_key):
+        row = rows_by_key.get(key)
+        if row is None or _is_open(row):
+            return key
+    return None
+
+
+def _settled_label(entry) -> str:
+    return 'edited' if entry.status == L.Status.PENDING else entry.status
+
+
+def _override_chain(affiliate, settings) -> list:
+    """``[(parent, rate)]`` up the sponsor chain. Each rate is the share of
+    this affiliate's commission its level passes up, as the CPA split uses."""
+    chain = []
+    max_depth = int(settings.get('max_override_depth') or 3)
+    visited = {affiliate.id}
+    current = affiliate
+    while current.parent_id and len(chain) < max_depth:
+        if current.parent_id in visited:
+            logger.warning('affiliate parent cycle detected at %s, stopping walk', current.id)
+            break
+        parent = Affiliate.objects.filter(
+            id=current.parent_id, status=Affiliate.Status.APPROVED, is_active=True
+        ).first()
+        if not parent:
+            break
+        chain.append((parent, override_rate_for(current, settings)))
+        visited.add(parent.id)
+        current = parent
+    return chain
+
+
+def _from_qualification(spans, qualified_at) -> list:
+    """The spans from the start of the day the player qualified. Activity
+    before that day never earns commission, as when every day was its own
+    period."""
+    if not qualified_at:
+        return []
+    cut = day_start(timezone.localtime(qualified_at).date())
+    return [(max(begin, cut), finish) for begin, finish in spans if max(begin, cut) < finish]
+
+
+def _period_players(affiliate, referrals, period: Period, settings, dry_run,
+                    windows: dict) -> list:
+    """``[(referral, spans, own)]``: every player the affiliate held during
+    the period so far, with the spans it held them and they were eligible.
+
+    ``own`` is False for a player the affiliate held earlier in the period but
+    no longer does. They are paid for their spans, but their referral row,
+    which now belongs to someone else, is left alone. ``windows`` caches the
+    staff reassignments per window across affiliates.
+    """
+    begin, finish = period.window
+    if (begin, finish) not in windows:
+        found = tenures_for_window(begin, finish)
+        windows[(begin, finish)] = (found, _former_holdings(found))
+    tenures, former = windows[(begin, finish)]
+
+    held, spans = _held_today(affiliate.id, referrals, tenures)
+    players = [(r, list(spans.get(r.id) or [(begin, finish)]), True) for r in held]
+    players += [(r, list(s), False) for r, s in former.get(affiliate.id, [])]
+    if qualification_required(affiliate, settings):
+        ensure_referrals_qualified([r for r, _, own in players if own], affiliate,
+                                   settings, dry_run=dry_run)
+        players = [(r, _from_qualification(s, r.qualified_at), own) for r, s, own in players]
+        players = [p for p in players if p[1]]
+    return players
+
+
+def _calculate(affiliate, players, period: Period, settings) -> tuple[str, dict]:
+    basis = _revshare_basis(affiliate.id)
+    whole = [period.window]
+    user_spans = {r.user_id: spans for r, spans, _ in players}
+    if basis == 'ngr':
+        calc = affiliate_ngr.calculate(user_spans, settings)
+    else:
+        calc = affiliate_ngr.calculate_legacy(user_spans, basis, settings)
+    referral_of = {r.user_id: r.id for r, _, _ in players}
+    for user_id, row in calc['players'].items():
+        row['referral_id'] = referral_of.get(user_id)
+    calc['partial'] = {r.user_id for r, spans, _ in players if spans != whole}
+    return basis, calc
+
+
+def _adjust_lifetime(referral_id, commission_delta, ngr_delta, own_ids, dry_run) -> None:
+    if dry_run or referral_id not in own_ids:
+        return
+    updates = {}
+    if commission_delta:
+        updates['lifetime_commission'] = F('lifetime_commission') + commission_delta
+    if ngr_delta:
+        updates['lifetime_ngr'] = F('lifetime_ngr') + ngr_delta
+    if updates:
+        AffiliateReferral.objects.filter(id=referral_id).update(**updates)
+
+
+def _write_period_row(row, *, create: dict, update: dict, dry_run: bool):
+    """Update ``row`` with ``update`` or, when there is none, create one."""
+    if dry_run:
+        return row
+    if row is not None:
+        for name, value in update.items():
+            setattr(row, name, value)
+        row.save(update_fields=[*update, 'updated_at'])
+        return row
+    return L.objects.create(status=L.Status.PENDING, **create, **update)
+
+
+def _post_parent_cuts(affiliate, period: Period, cuts: list, remaining, run_id,
+                      dry_run) -> tuple[list, set, Decimal, int]:
+    """Write each parent's cut of ``remaining``. Returns the cuts posted, the
+    ids of the rows they live on, the amount none could take, and how many
+    rows were written."""
+    posted, kept, unposted, written = [], set(), ZERO, 0
+    base_key = _period_key(L.EntryType.OVERRIDE, period, None, affiliate.id)
+    for parent, rate, amount in cuts:
+        if amount <= ZERO:
+            continue
+        rows = {
+            r.dedupe_key: r for r in L.objects.select_for_update().filter(
+                affiliate_id=parent.id, dedupe_key__in=_slot_keys(base_key))
+        } if not dry_run else {}
+        key = _free_slot(base_key, rows)
+        if key is None:
+            logger.warning('affiliate %s: no free override slot for %s, period %s',
+                           parent.id, affiliate.id, period.start)
+            unposted += amount
+            continue
+        row = _write_period_row(rows.get(key), dry_run=dry_run, create={
+            'affiliate_id': parent.id, 'source_affiliate_id': affiliate.id,
+            'entry_type': L.EntryType.OVERRIDE, 'currency': parent.currency or 'INR',
+            'period_start': period.start, 'dedupe_key': key,
+        }, update={
+            'base_kind': L.BaseKind.NETWORK_COMMISSION, 'base_amount': money(remaining),
+            'rate': money(rate), 'amount': money(amount), 'period_end': period.end,
+            'run_id': run_id,
+        })
+        if row is not None:
+            kept.add(row.id)
+        written += 1
+        posted.append({'affiliate_id': parent.id, 'name': parent.name,
+                       'rate': rate, 'amount': money(amount)})
+    return posted, kept, unposted, written
+
+
+def _process_revenue_share(affiliate, players, period: Period, settings, run_id,
+                           dry_run) -> tuple[int, int, Decimal]:
+    """Revenue share for one affiliate over one commission period.
+
+    commission = max(0, NGR of the period) x rate. What of it is already
+    settled (approved, paid, rejected, clawed back or edited by staff, for the
+    affiliate or as a parent's cut) is never paid again: only the rest is
+    posted, split up the sponsor chain and then across the players in
+    proportion to their positive NGR. Pending entries the period no longer
+    supports are removed. Returns ``(written, settled entries, amount
+    posted)``.
+    """
     if affiliate.commission_type == Affiliate.CommissionType.CPA:
         # Pure-CPA affiliates earn per acquisition only.
-        return written, skipped, total
-
-    # The base is NGR (deposits - withdrawals - claimed bonus - player net
-    # winnings) unless an
-    # admin has put this affiliate on another basis in affiliate_extras: 'ggr'
-    # (the original stakes - wins) or 'net_deposit'. Everything below —
-    # carry-forward, per-player split, idempotent writes — is identical.
-    basis = _revshare_basis(affiliate.id)
-    day_ngr = ZERO
-    per_referral = {}
-    for referral in referrals:
-        if basis == 'net_deposit':
-            ngr = _player_net_deposit(referral.user_id, start, end)
-        elif basis == 'ggr':
-            # The original calculation, for affiliates kept on it.
-            ngr = _player_ngr(referral.user_id, start, end,
-                              bool(settings.get('deduct_bonus_from_ngr')))
-        else:
-            ngr = _player_formula_ngr(referral.user_id, start, end)
-        if ngr:
-            per_referral[referral.id] = ngr
-            day_ngr += ngr
-
-    if not per_referral:
-        return written, skipped, total
-
-    # The carry was already zeroed by run_for_day if this day opens a new
-    # settlement cycle, so a loss never crosses into the next cycle. With
-    # carry-forward switched off, nothing is netted at all.
-    carry = (money(affiliate.ngr_carry_forward)
-             if settings.get('negative_ngr_carry_forward') else ZERO)
-    effective = day_ngr - carry
-
-    if effective <= ZERO:
-        # A losing day. Within a weekly or monthly cycle the shortfall is carried
-        # so a later day of the same cycle nets it off first; the next cycle
-        # still starts from zero.
-        if settings.get('negative_ngr_carry_forward'):
-            if not dry_run:
-                Affiliate.objects.filter(id=affiliate.id).update(
-                    ngr_carry_forward=-effective
-                )
-            logger.info('affiliate %s day %s negative NGR, carrying %s',
-                        affiliate.id, period, -effective)
-        return written, skipped, total
-
-    if not dry_run:
+        return 0, 0, ZERO
+    if money(affiliate.ngr_carry_forward) and not dry_run:
+        # Periods replaced the day-to-day carry; nothing reads it any more.
         Affiliate.objects.filter(id=affiliate.id).update(ngr_carry_forward=ZERO)
 
+    basis, calc = _calculate(affiliate, players, period, settings)
     rate = commission_rate_for(affiliate, settings)
-    # Split per referral so the ledger stays attributable to a player, then
-    # scale by the affiliate-level effective NGR so a carried loss is honoured.
-    scale = effective / day_ngr if day_ngr else ZERO
-    for referral_id, ngr in per_referral.items():
-        base = money(ngr * scale)
-        amount = money(base * rate / 100)
-        result = _write_entry(
+    ngr = money(calc['totals']['ngr'])
+    commission = pct(ngr, rate) if ngr > ZERO and rate > ZERO else ZERO
+    positive = {row['referral_id']: row['ngr'] for row in calc['players'].values()
+                if row['ngr'] > ZERO and row['referral_id'] is not None}
+    shares = allocate(commission, positive)
+    own_from_players = {r.id for r, _, own in players if own}
+    base_kind = L.BaseKind.NET_DEPOSIT if basis == 'net_deposit' else L.BaseKind.NGR
+
+    written = 0
+    with tenant_atomic():
+        queryset = L.objects if dry_run else L.objects.select_for_update()
+        rows = list(queryset.filter(
+            affiliate_id=affiliate.id, entry_type=L.EntryType.REVENUE_SHARE,
+            period_start__gte=period.start, period_start__lte=period.end,
+        ).order_by('id'))
+        cut_rows = list(L.objects.filter(
+            source_affiliate_id=affiliate.id, entry_type=L.EntryType.OVERRIDE,
+            period_start__gte=period.start, period_start__lte=period.end,
+        ).exclude(dedupe_key__endswith=':cpa'))
+
+        settled, settled_by_referral = {}, {}
+        for row in rows + cut_rows:
+            if _is_open(row):
+                continue
+            label = _settled_label(row)
+            settled[label] = settled.get(label, ZERO) + money(row.amount)
+            if row.entry_type == L.EntryType.REVENUE_SHARE:
+                settled_by_referral[row.referral_id] = (
+                    settled_by_referral.get(row.referral_id, ZERO) + money(row.amount))
+        remaining = max(ZERO, commission - sum(settled.values(), ZERO))
+
+        # The sponsor chain's cut comes out of the remaining commission.
+        cuts, transferred = [], ZERO
+        for parent, override_rate in (_override_chain(affiliate, settings)
+                                      if affiliate.parent_id else []):
+            amount = min(pct(remaining, override_rate), remaining - transferred)
+            cuts.append((parent, override_rate, amount))
+            transferred += amount
+        overrides, kept_cuts, unposted, w = _post_parent_cuts(
+            affiliate, period, cuts, remaining, run_id, dry_run)
+        written += w
+        child_total = remaining - transferred + unposted
+
+        # Each player's part: their share of the period's commission, less what
+        # of it was already settled. Falls back to plain NGR weights when the
+        # settled entries belong to players whose NGR has since dropped.
+        weights = {rid: max(ZERO, share - settled_by_referral.get(rid, ZERO))
+                   for rid, share in shares.items()}
+        if not any(weights.values()):
+            weights = positive
+        gross = allocate(remaining, weights)
+        net = allocate(child_total, gross)
+
+        # Lifetime totals live on the referral row, so they only move for
+        # players whose row is still this affiliate's.
+        own_ids = set(AffiliateReferral.objects.filter(
             affiliate_id=affiliate.id,
-            entry_type=AffiliateCommissionLedger.EntryType.REVENUE_SHARE,
-            base_kind=(AffiliateCommissionLedger.BaseKind.NET_DEPOSIT
-                       if basis == 'net_deposit'
-                       else AffiliateCommissionLedger.BaseKind.NGR),
-            base_amount=base, rate=rate, amount=amount, period=period,
-            referral_id=referral_id, run_id=run_id,
-            currency=affiliate.currency or 'INR', dry_run=dry_run,
-        )
-        if result == 'written':
+            id__in=list(own_from_players | {r.referral_id for r in rows if r.referral_id}),
+        ).values_list('id', flat=True))
+        rows_by_key = {row.dedupe_key: row for row in rows}
+        kept = set()
+        for referral_id, amount in sorted(net.items()):
+            if amount <= ZERO:
+                continue
+            base = money(gross[referral_id] * 100 / rate) if rate else ZERO
+            key = _free_slot(_period_key(L.EntryType.REVENUE_SHARE, period, referral_id),
+                             rows_by_key)
+            if key is None:
+                logger.warning('affiliate %s: no free revenue-share slot for referral %s, '
+                               'period %s', affiliate.id, referral_id, period.start)
+                continue
+            existing = rows_by_key.get(key)
+            old_amount = money(existing.amount) if existing else ZERO
+            old_base = money(existing.base_amount) if existing else ZERO
+            row = _write_period_row(existing, dry_run=dry_run, create={
+                'affiliate_id': affiliate.id, 'referral_id': referral_id,
+                'entry_type': L.EntryType.REVENUE_SHARE,
+                'currency': affiliate.currency or 'INR',
+                'period_start': period.start, 'dedupe_key': key,
+            }, update={
+                'base_kind': base_kind, 'base_amount': base, 'rate': money(rate),
+                'amount': amount, 'period_end': period.end, 'run_id': run_id,
+            })
+            if row is not None:
+                kept.add(row.id)
             written += 1
-            total += amount
-            if not dry_run:
-                updates = {'lifetime_commission': F('lifetime_commission') + amount}
-                if basis != 'net_deposit':
-                    # lifetime_ngr stays a gaming-revenue figure.
-                    updates['lifetime_ngr'] = F('lifetime_ngr') + base
-                AffiliateReferral.objects.filter(id=referral_id).update(**updates)
-        elif result == 'skipped':
-            skipped += 1
-    return written, skipped, total
+            _adjust_lifetime(referral_id, amount - old_amount,
+                             (base - old_base) if base_kind == L.BaseKind.NGR else ZERO,
+                             own_ids, dry_run)
+
+        # What the period no longer supports: earlier daily entries now inside
+        # a longer period, players whose NGR went negative, removed players.
+        for row in rows:
+            if _is_open(row) and row.id not in kept:
+                _adjust_lifetime(row.referral_id, -money(row.amount),
+                                 -money(row.base_amount) if row.base_kind == L.BaseKind.NGR
+                                 else ZERO, own_ids, dry_run)
+                if not dry_run:
+                    row.delete()
+        for row in cut_rows:
+            if _is_open(row) and row.id not in kept_cuts and not dry_run:
+                row.delete()
+
+    if not dry_run:
+        affiliate_ngr.save_statement(
+            affiliate=affiliate, period_start=period.start, period_end=period.end,
+            through=period.through, cycle=period.cycle, basis=basis, calc=calc,
+            rate=rate, commission=commission, settled=settled, posted=remaining,
+            overrides=overrides,
+            shares={user_id: shares.get(row['referral_id'], ZERO)
+                    for user_id, row in calc['players'].items()},
+            partial=calc['partial'], run_id=run_id,
+        )
+    settled_entries = sum(1 for row in rows + cut_rows if not _is_open(row))
+    return written, settled_entries, remaining
 
 
 def _process_cpa(affiliate, referrals, period, start, end, settings, run_id,
@@ -312,6 +534,9 @@ def _process_cpa(affiliate, referrals, period, start, end, settings, run_id,
     # cut for those rows is applied here; same-day rows are left to
     # ``_process_overrides`` so they are not split twice in one pass.
     backfill_days = set()
+    # Players staff have moved between affiliates. Read once, lazily: most
+    # days no referral gets past the checks below, and then this costs nothing.
+    moved = None
 
     for referral in referrals:
         if referral.cpa_paid or not referral.first_deposit_at:
@@ -333,6 +558,16 @@ def _process_cpa(affiliate, referrals, period, start, end, settings, run_id,
             age = (referral.first_deposit_at - referral.attributed_at).days
             if age > hybrid_days:
                 continue
+        # The bounty is for the affiliate that held the player at their first
+        # deposit (and, with qualification terms, when they qualified). A
+        # player who deposited before staff moved them here never earns it.
+        if moved is None:
+            moved = reassigned_among({r.user_id for r in referrals})
+        if referral.user_id in moved and not (
+            held_by(referral.user_id, referral.first_deposit_at, affiliate.id)
+            and (not gated or held_by(referral.user_id, referral.qualified_at, affiliate.id))
+        ):
+            continue
 
         result = _write_entry(
             affiliate_id=affiliate.id,
@@ -572,12 +807,11 @@ def _process_override_pool(affiliate, period, settings, run_id, dry_run, *,
 
 
 def _process_overrides(period, settings, run_id, dry_run) -> tuple[int, int, Decimal]:
-    """Parent (level 2+) cuts of each sub-affiliate's rev-share and CPA pools.
+    """Parent (level 2+) cuts of each sub-affiliate's CPA pool for one day.
 
-    Both pools are split the same way — the override is taken *out of* level 1:
-
-    * rev-share: ₹100 player loss × 30% → ₹30; 5% override → ₹1.50 / ₹28.50
-    * CPA: first deposit only, fixed ₹100 bounty; 5% override → ₹5 / ₹95
+    Taken *out of* level 1: first deposit only, fixed ₹100 bounty; 5% override
+    → ₹5 / ₹95. The revenue-share cut is worked out with the revenue share
+    itself, per commission period (``_process_revenue_share``).
 
     Overrides are never calculated on other overrides, so a deep chain cannot
     compound. Net-new money from this step is zero (redistribution only).
@@ -592,16 +826,6 @@ def _process_overrides(period, settings, run_id, dry_run) -> tuple[int, int, Dec
     )
 
     for affiliate in earners:
-        w, s = _process_override_pool(
-            affiliate, period, settings, run_id, dry_run,
-            entry_type=AffiliateCommissionLedger.EntryType.REVENUE_SHARE,
-            pool=None,
-            override_base_kind=AffiliateCommissionLedger.BaseKind.NETWORK_COMMISSION,
-            include_existing_overrides=False,
-        )
-        written += w
-        skipped += s
-
         w, s = _process_override_pool(
             affiliate, period, settings, run_id, dry_run,
             entry_type=AffiliateCommissionLedger.EntryType.CPA,
@@ -763,30 +987,88 @@ def refresh_commission_caches() -> None:
     )
 
 
-def _reset_carry_at_cycle_start(affiliate, day: date, cycle: str, dry_run: bool,
-                                days=None) -> None:
-    """Start every settlement cycle from zero.
 
-    A negative result from the previous cycle is dropped rather than carried
-    against the new one. For daily, manual and programme-default affiliates
-    every day is its own cycle, so nothing is ever carried across days.
+
+def _held_today(affiliate_id: int, referrals, tenures: dict):
+    """Split one affiliate's current referrals by staff reassignments.
+
+    Returns the referrals it held for at least part of the day, and a
+    ``{referral_id: spans}`` map for those it held only part of it.
     """
-    from core.affiliate_plus import settlement_cycle_start
+    kept = []
+    windows = {}
+    for referral in referrals:
+        if referral.user_id not in tenures:
+            kept.append(referral)
+            continue
+        spans = [(t.start, t.end) for t in tenures[referral.user_id]
+                 if t.affiliate_id == affiliate_id]
+        if spans:
+            kept.append(referral)
+            windows[referral.id] = spans
+    return kept, windows
 
-    if day != settlement_cycle_start(day, cycle, days) or not money(affiliate.ngr_carry_forward):
-        return
-    logger.info('affiliate %s: new %s settlement cycle on %s, dropping carried %s',
-                affiliate.id, cycle, day, affiliate.ngr_carry_forward)
-    affiliate.ngr_carry_forward = ZERO
-    if not dry_run:
-        Affiliate.objects.filter(id=affiliate.id).update(ngr_carry_forward=ZERO)
+
+def _former_holdings(tenures: dict) -> dict:
+    """Players each affiliate held for part of the day but no longer holds.
+
+    ``{affiliate_id: [(referral, spans)]}``. The referral is a stand-in built
+    from the snapshot taken when the affiliate lost the player, because the
+    real row now belongs to someone else or has been deleted. It carries the
+    id the ledger keys on and the status and qualification the affiliate's
+    rules read.
+    """
+    if not tenures:
+        return {}
+    holders = dict(
+        AffiliateReferral.objects.filter(user_id__in=list(tenures))
+        .values_list('user_id', 'affiliate_id')
+    )
+    grouped = {}
+    for user_id, user_tenures in tenures.items():
+        for tenure in user_tenures:
+            if tenure.affiliate_id == holders.get(user_id) or tenure.referral_id is None:
+                continue
+            key = (tenure.affiliate_id, user_id)
+            entry = grouped.setdefault(key, {'tenure': tenure, 'spans': []})
+            entry['tenure'] = tenure
+            entry['spans'].append((tenure.start, tenure.end))
+
+    out = {}
+    for (affiliate_id, user_id), entry in grouped.items():
+        tenure = entry['tenure']
+        snapshot = tenure.snapshot or {}
+        if snapshot.get('status') == AffiliateReferral.Status.BLOCKED:
+            continue
+        referral = SimpleNamespace(
+            id=tenure.referral_id,
+            user_id=user_id,
+            qualified_at=snapshot_datetime(snapshot, 'qualified_at'),
+        )
+        out.setdefault(affiliate_id, []).append((referral, entry['spans']))
+    return out
 
 
-def run_for_day(day: date, settings: dict, run_id=None, dry_run: bool = False) -> dict:
-    """Compute every affiliate's commission for one day."""
+def run_for_day(day: date, settings: dict, run_id=None, dry_run: bool = False,
+                done: set | None = None, latest: date | None = None) -> dict:
+    """Compute every affiliate's commission for one day.
+
+    CPA is decided per day. Revenue share is worked out for the commission
+    period that contains the day, from its first day through the last complete
+    day, or through ``latest`` (the last day the run covers, ``day`` by
+    default) if that is later. ``done`` holds the ``(affiliate, period)``
+    pairs a multi-day run has already worked out, so each is computed once.
+    """
     start, end = _day_bounds(day)
+    last_day = max(day, latest or day, timezone.localdate() - timedelta(days=1))
+    done = set() if done is None else done
     written = skipped = 0
     total = ZERO
+
+    # Players staff moved between affiliates on or after this day. Everyone
+    # else was held all day by the affiliate on their referral row.
+    tenures = tenures_for_window(start, end)
+    windows = {}
 
     affiliates = Affiliate.objects.filter(
         status=Affiliate.Status.APPROVED, is_active=True
@@ -794,38 +1076,41 @@ def run_for_day(day: date, settings: dict, run_id=None, dry_run: bool = False) -
     cycles = _settlement_cycles()
     for affiliate in affiliates:
         cycle, cycle_days = cycles.get(affiliate.id, ('default', ()))
-        _reset_carry_at_cycle_start(affiliate, day, cycle, dry_run, cycle_days)
         referrals = list(
             AffiliateReferral.objects.filter(affiliate_id=affiliate.id)
             .exclude(status=AffiliateReferral.Status.BLOCKED)
         )
-        if not referrals:
-            continue
 
-        # Qualification is a gate in front of the existing calculation. Revenue
-        # share and CPA for a player are unchanged once they qualify, and are
-        # skipped until their deposits reach the amount within the deposit
-        # limit and the window.
+        period_start, period_end = period_bounds(day, cycle, cycle_days)
+        if (affiliate.commission_type != Affiliate.CommissionType.CPA
+                and (affiliate.id, period_start) not in done):
+            done.add((affiliate.id, period_start))
+            period = Period(period_start, period_end, min(period_end, last_day), cycle)
+            players = _period_players(affiliate, referrals, period, settings, dry_run,
+                                      windows)
+            if players or referrals:
+                w, s, amount = _process_revenue_share(affiliate, players, period,
+                                                      settings, run_id, dry_run)
+                written += w
+                skipped += s
+                total += amount
+
+        # CPA: qualification is a gate in front of the bounty, so a player
+        # counts once their deposits reach the amount within the deposit limit
+        # and the window.
+        held, _ = _held_today(affiliate.id, referrals, tenures)
         if qualification_required(affiliate, settings):
-            ensure_referrals_qualified(referrals, affiliate, settings, dry_run=dry_run)
-            referrals = [r for r in referrals
-                         if r.qualified_at and r.qualified_at < end]
-            if not referrals:
-                continue
-
-        w, s, amount = _process_revenue_share(affiliate, referrals, day, start, end,
-                                              settings, run_id, dry_run)
-        written += w
-        skipped += s
-        total += amount
-
-        w, s, amount = _process_cpa(affiliate, referrals, day, start, end, settings,
+            ensure_referrals_qualified(held, affiliate, settings, dry_run=dry_run)
+            held = [r for r in held if r.qualified_at and r.qualified_at < end]
+        if not held:
+            continue
+        w, s, amount = _process_cpa(affiliate, held, day, start, end, settings,
                                     run_id, dry_run)
         written += w
         skipped += s
         total += amount
 
-    # Overrides last: they read the direct entries written above.
+    # Overrides last: they read the CPA entries written above.
     w, s, amount = _process_overrides(day, settings, run_id, dry_run)
     written += w
     skipped += s
@@ -841,6 +1126,7 @@ def run_commissions(period_start: date | None = None, period_end: date | None = 
 
     Each day is committed before the next begins, so a failure partway through a
     backfill leaves the earlier days correct rather than rolling everything back.
+    Revenue share is worked out once per commission period the range touches.
     """
     settings = get_program_settings()
     today = timezone.localdate()
@@ -859,11 +1145,12 @@ def run_commissions(period_start: date | None = None, period_end: date | None = 
 
     written = skipped = approved = 0
     total = ZERO
+    done = set()  # (affiliate, period) pairs already worked out by this run
     try:
         day = start
         while day <= end:
             result = run_for_day(day, settings, run_id=run.id if run else None,
-                                 dry_run=dry_run)
+                                 dry_run=dry_run, done=done, latest=end)
             written += result['written']
             skipped += result['skipped']
             total += result['total']
@@ -926,7 +1213,11 @@ def _apply_tier_ladder() -> None:
 
 
 def _notify_new_commission(start: date, end: date, run_id) -> None:
-    """One summary notification per affiliate, not one per ledger row."""
+    """One summary notification per affiliate, not one per ledger row.
+
+    A run rewrites the entries of each open period with the period so far, so
+    the total is the running figure, not money added since the last run.
+    """
     if not run_id:
         return
     rows = AffiliateCommissionLedger.objects.filter(run_id=run_id).values(
@@ -936,8 +1227,8 @@ def _notify_new_commission(start: date, end: date, run_id) -> None:
         if not row['total']:
             continue
         notify(row['affiliate_id'], 'commission', 'Commission calculated',
-               f'{row["n"]} new entries totalling {inr(row["total"])} '
-               f'for {start.isoformat()}.',
+               f'{row["n"]} entries totalling {inr(row["total"])}, worked out through '
+               f'{end.isoformat()}. An open period shows its total so far.',
                {'run_id': run_id, 'amount': float(row['total'])})
 
 

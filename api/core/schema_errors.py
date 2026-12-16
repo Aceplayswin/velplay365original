@@ -25,6 +25,18 @@ AFFILIATE_MANAGERS_SCHEMA_MESSAGE = (
     '(fresh installs get these from database/init.sql)'
 )
 
+AFFILIATE_ASSIGNMENTS_SCHEMA_MESSAGE = (
+    'The affiliate player assignment table is missing. Run: '
+    'python manage.py ensure_affiliate_player_assignments '
+    '(fresh installs get it from database/init.sql)'
+)
+
+PLAYER_BANK_ACCOUNTS_SCHEMA_MESSAGE = (
+    'Saved bank accounts are not set up yet. Run: '
+    'python manage.py ensure_player_bank_accounts '
+    '(fresh installs get the table from database/init.sql)'
+)
+
 BONUSES_SCHEMA_MESSAGE = (
     'The bonuses table is missing columns. Run: '
     'python manage.py ensure_bonus_claim_columns '

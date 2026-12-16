@@ -45,7 +45,7 @@ function QualificationCell({ q, open, onToggle }) {
   );
 }
 
-function QualificationTracker({ q, player }) {
+function QualificationTracker({ q }) {
   const items = [
     ['Deposited', inr(q.deposited)],
     q.gated ? ['Target', inr(q.target_amount)] : ['CPA minimum', inr(q.target_amount)],
@@ -56,7 +56,6 @@ function QualificationTracker({ q, player }) {
     q.days_left != null && ['Days left', q.days_left],
     ['Qualified on', q.qualified_at ? fmtDateShort(q.qualified_at) : '—'],
     ['CPA paid', q.cpa_paid ? 'Yes' : 'No'],
-    ['Live balance', inr(player.current_balance)],
   ].filter(Boolean);
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -77,12 +76,20 @@ function QualificationTracker({ q, player }) {
   );
 }
 
+/** Money cell: the players' totals while they are this affiliate's. */
+function Amount({ value, tone = 'text-slate-700 dark:text-slate-300' }) {
+  return <td className={`p-4 font-semibold tabular-nums ${tone}`}>{inr(value)}</td>;
+}
+
+/**
+ * The affiliate's players. Each row is a username, when they signed up, and
+ * what they deposited, withdrew, staked and won while the affiliate's, beside
+ * the affiliate's own commission and the player's qualification. The server
+ * sends nothing else about the player: no name, contact, wallet or bonus.
+ */
 export default function ReferralTable({ players, search, onSearchChange, onSelect, toolbar, cycleMode = false }) {
   const [openId, setOpenId] = useState(null);
-  // Rows from /referrals/overview carry money, source and qualification; rows
-  // from the original /referrals endpoint do not, and render as they always did.
-  const enriched = players.some((p) => p.money);
-  const columns = enriched ? 16 : 9;
+  const columns = 13;
 
   return (
     <div className="space-y-3">
@@ -94,7 +101,8 @@ export default function ReferralTable({ players, search, onSearchChange, onSelec
             type="text"
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search by name, username or reference…"
+            placeholder="Search by username…"
+            aria-label="Search players by username"
             className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-500/30 focus:border-brand-500 transition-colors"
           />
         </div>
@@ -107,42 +115,42 @@ export default function ReferralTable({ players, search, onSearchChange, onSelec
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-950/40 border-b border-slate-200/40 dark:border-slate-800/60 text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider text-[10px]">
-                <th className="p-4">Player</th>
-                {enriched && <th className="p-4">Source</th>}
-                <th className="p-4">Signup</th>
-                <th className="p-4">Balance</th>
-                <th className="p-4">FTD Date</th>
-                <th className="p-4">FTD Amt</th>
-                {enriched && <th className="p-4">Qualification</th>}
-                <th className="p-4">Lifetime Dep.</th>
-                {enriched && <th className="p-4">Bonus</th>}
-                {enriched && <th className="p-4">Withdrawals</th>}
-                {enriched && <th className="p-4">Turnover</th>}
-                {enriched && <th className="p-4">GGR</th>}
+                <th className="p-4">Username</th>
+                <th className="p-4">Source</th>
+                <th className="p-4">Signup date</th>
+                <th className="p-4">First deposit</th>
+                <th className="p-4">Qualification</th>
+                <th className="p-4">Total deposit</th>
+                <th className="p-4">Total withdrawal</th>
+                <th className="p-4">Total stakes</th>
+                <th className="p-4">Total winnings</th>
                 <th className="p-4">Commission</th>
-                {enriched && <th className="p-4">Of which pending</th>}
+                <th className="p-4">Of which pending</th>
                 <th className="p-4">Status</th>
-                <th className="p-4 w-8"></th>
+                <th className="p-4 w-8"><span className="sr-only">Open</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {players.map((p) => (
-                <Fragment key={p.id}>
-                  <tr
-                    onClick={() => onSelect(p)}
-                    className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 cursor-pointer transition-colors group"
-                  >
-                    <td className="p-4">
-                      {/* The affiliate owns this relationship, so they see who the
-                          player is: name, handle, and the link that brought them. */}
-                      <span className="font-bold text-slate-900 dark:text-slate-100">{p.full_name || p.player_ref}</span>
-                      <span className="block text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                        {p.username || p.player_ref}
-                        {p.country_code ? ` · ${p.country_code}` : ''}
-                        {p.source_link_name ? ` · ${p.source_link_name}` : ''}
-                      </span>
-                    </td>
-                    {enriched && (
+              {players.map((p) => {
+                const signedUp = fmtDateShort(p.signed_up_at);
+                const since = fmtDateShort(p.attributed_at);
+                const totals = p.totals || {};
+                // Commission is the affiliate's own; a sub-affiliate's player has none to show.
+                const commission = cycleMode && p.earned != null
+                  ? (p.earned || 0) + (p.pending || 0)
+                  : p.lifetime_commission;
+                return (
+                  <Fragment key={p.id}>
+                    <tr
+                      onClick={() => onSelect(p)}
+                      className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 cursor-pointer transition-colors group"
+                    >
+                      <td className="p-4">
+                        <span className="font-bold text-slate-900 dark:text-slate-100">{p.username}</span>
+                        {p.source_link_name && (
+                          <span className="block text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">via {p.source_link_name}</span>
+                        )}
+                      </td>
                       <td className="p-4">
                         <span className="font-semibold text-slate-700 dark:text-slate-300">
                           {p.source?.type === 'sub' ? p.source.affiliate_name : 'Direct link'}
@@ -151,12 +159,14 @@ export default function ReferralTable({ players, search, onSearchChange, onSelec
                           {p.source?.type === 'sub' ? p.source.affiliate_code : (p.source_link_name || '—')}
                         </span>
                       </td>
-                    )}
-                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium">{fmtDateShort(p.signed_up_at)}</td>
-                    <td className="p-4 font-semibold text-slate-700 dark:text-slate-300">{inr(p.current_balance)}</td>
-                    <td className="p-4 text-slate-600 dark:text-slate-300 font-medium">{p.ftd_at ? fmtDateShort(p.ftd_at) : '—'}</td>
-                    <td className="p-4 font-semibold text-slate-700 dark:text-slate-300">{p.ftd_amount > 0 ? inr(p.ftd_amount) : '—'}</td>
-                    {enriched && (
+                      <td className="p-4 text-slate-600 dark:text-slate-300 font-medium">
+                        {signedUp}
+                        {/* Staff assigned an existing player: totals count from then. */}
+                        {since !== signedUp && (
+                          <span className="block text-[10px] font-normal text-slate-400">Yours since {since}</span>
+                        )}
+                      </td>
+                      <td className="p-4 text-slate-600 dark:text-slate-300 font-medium">{p.ftd_at ? fmtDateShort(p.ftd_at) : '—'}</td>
                       <td className="p-4">
                         <QualificationCell
                           q={p.qualification}
@@ -164,47 +174,36 @@ export default function ReferralTable({ players, search, onSearchChange, onSelec
                           onToggle={() => setOpenId(openId === p.id ? null : p.id)}
                         />
                       </td>
-                    )}
-                    <td className="p-4 font-bold text-slate-800 dark:text-slate-200">{inr(p.lifetime_deposits)}</td>
-                    {enriched && <td className="p-4 font-semibold text-emerald-600 dark:text-emerald-400">{inr(p.money.bonus)}</td>}
-                    {enriched && <td className="p-4 font-semibold text-rose-600 dark:text-rose-400">{inr(p.money.withdrawals)}</td>}
-                    {enriched && <td className="p-4 font-semibold text-slate-700 dark:text-slate-300">{inr(p.money.turnover)}</td>}
-                    {enriched && (
-                      <td className={`p-4 font-semibold ${p.money.ggr >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                        {inr(p.money.ggr)}
+                      <Amount value={totals.deposits} tone="text-slate-800 dark:text-slate-200" />
+                      <Amount value={totals.withdrawals} tone="text-rose-600 dark:text-rose-400" />
+                      <Amount value={totals.stakes} />
+                      <Amount value={totals.wins} />
+                      <td className="p-4 font-bold text-brand-600 dark:text-brand-400 font-display">
+                        {commission == null ? <span className="font-normal text-slate-400">—</span> : inr(commission)}
                       </td>
-                    )}
-                    <td className="p-4 font-bold text-brand-600 dark:text-brand-400 font-display">
-                      {/* Lifetime commission, as before. In current-cycle mode the
-                          column shows this cycle's recorded commission instead. */}
-                      {enriched && cycleMode && p.earned != null
-                        ? inr((p.earned || 0) + (p.pending || 0))
-                        : inr(p.lifetime_commission)}
-                    </td>
-                    {enriched && (
                       <td className="p-4 font-semibold text-amber-600 dark:text-amber-400">{p.pending == null ? '—' : inr(p.pending)}</td>
-                    )}
-                    <td className="p-4">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border capitalize ${STATUS_STYLES[p.status]}`}>
-                        {p.status}
-                      </span>
-                      {enriched && p.lifecycle && (
-                        <span className="block mt-1 text-[10px] font-semibold uppercase text-slate-400">{label(p.lifecycle)}</span>
-                      )}
-                    </td>
-                    <td className="p-4">
-                      <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-brand-500 transition-colors" />
-                    </td>
-                  </tr>
-                  {enriched && openId === p.id && p.qualification && (
-                    <tr className="bg-slate-50/70 dark:bg-slate-950/40">
-                      <td colSpan={columns} className="p-4">
-                        <QualificationTracker q={p.qualification} player={p} />
+                      <td className="p-4">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border capitalize ${STATUS_STYLES[p.status]}`}>
+                          {p.status}
+                        </span>
+                        {p.lifecycle && (
+                          <span className="block mt-1 text-[10px] font-semibold uppercase text-slate-400">{label(p.lifecycle)}</span>
+                        )}
+                      </td>
+                      <td className="p-4">
+                        <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-brand-500 transition-colors" />
                       </td>
                     </tr>
-                  )}
-                </Fragment>
-              ))}
+                    {openId === p.id && p.qualification && (
+                      <tr className="bg-slate-50/70 dark:bg-slate-950/40">
+                        <td colSpan={columns} className="p-4">
+                          <QualificationTracker q={p.qualification} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
               {players.length === 0 && (
                 <tr><td colSpan={columns} className="p-8 text-center text-sm text-slate-400 dark:text-slate-500">No players match your filters.</td></tr>
               )}

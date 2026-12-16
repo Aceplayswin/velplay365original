@@ -74,8 +74,18 @@ DEFAULT_PROGRAM_SETTINGS = {
     'payout_cycle': 'monthly',
     'auto_approve_days': 7,
     'max_override_depth': 3,
+    # Legacy GGR basis only. The standard NGR always deducts bonus money.
     'deduct_bonus_from_ngr': True,
+    # No longer read: commission is worked out over each whole settlement
+    # period, so a losing day always nets against the rest of its period.
     'negative_ngr_carry_forward': True,
+    # NGR = GGR - Bonuses - Provider fees - Payment costs (core.affiliate_ngr).
+    # Percentages; 0 deducts nothing. provider_fee_rates maps a game provider
+    # id to its own rate; a provider not listed pays the default.
+    'provider_fee_default_rate': 0,
+    'provider_fee_rates': {},
+    'payment_cost_deposit_rate': 0,
+    'payment_cost_withdrawal_rate': 0,
     'fraud_max_referrals_per_ip': 5,
     'fraud_block_disposable_emails': True,
     'fraud_flag_self_referral': True,
@@ -83,9 +93,12 @@ DEFAULT_PROGRAM_SETTINGS = {
     'currency': 'INR',
     # --- Portal extensions (core/affiliate_plus.py). Every key below is read
     # --- with a safe fallback, and none of them changes money unless an admin
-    # --- switches it on.
-    'portal_player_bets_enabled': True,
+    # --- switches it on. The portal never shows round-by-round play, so there
+    # --- is no setting for it.
     'portal_live_estimate_enabled': True,
+    # May affiliates download their transaction report? The default for every
+    # affiliate; an affiliate's own setting (affiliate_extras) overrides it.
+    'portal_transactions_export_enabled': False,
     # Lets a parent see the players their sub-affiliates referred. Off by
     # default: those players never chose the parent.
     'portal_show_sub_affiliate_players': False,
@@ -146,6 +159,9 @@ def get_program_settings() -> dict:
 def save_program_settings(values: dict) -> dict:
     """Merge ``values`` over the stored settings. Unknown keys are dropped so a
     stray field from an older client cannot poison the config."""
+    from core.affiliate_ngr import clean_fee_settings
+
+    values = {**values, **clean_fee_settings(values)}
     current = get_program_settings()
     for key in DEFAULT_PROGRAM_SETTINGS:
         if key in values and values[key] is not None:
@@ -1120,6 +1136,16 @@ def attribute_signup(user_id: int, ref: str | None, sub: str | None = None,
     if not ref:
         return False
 
+    # Staff set this player's affiliate by hand (possibly to none). A tracking
+    # link must not overrule that, e.g. a ?ref= still stored in the browser
+    # re-attributing a player on their next deposit after a removal.
+    from core.affiliate_assignment import assignment_locked
+
+    if assignment_locked(user_id):
+        logger.info('attribution: user %s has a staff-set affiliate; ref=%s ignored',
+                    user_id, ref)
+        return False
+
     affiliate = Affiliate.objects.filter(
         code__iexact=ref.strip(), status=Affiliate.Status.APPROVED, is_active=True
     ).first()
@@ -1368,14 +1394,22 @@ def _descendant_ids(affiliate_id: int, max_depth: int = 5) -> list[int]:
     return out
 
 
+def signed_up_between(begin, finish) -> Q:
+    """Referrals whose player registered on the site in [begin, finish).
+
+    The portal's meaning of a signup. For a tracking-link signup it is also
+    when the player became the affiliate's; a player staff assign later
+    signed up before that, and is not a new signup on the day of assignment.
+    """
+    return Q(user__created_at__gte=begin, user__created_at__lt=finish)
+
+
 def _stats_for(affiliate_id: int, begin, finish) -> dict:
     clicks = AffiliateClick.objects.filter(
         affiliate_id=affiliate_id, created_at__gte=begin, created_at__lt=finish
     ).count()
     referrals = AffiliateReferral.objects.filter(affiliate_id=affiliate_id)
-    signups = referrals.filter(
-        attributed_at__gte=begin, attributed_at__lt=finish
-    ).count()
+    signups = referrals.filter(signed_up_between(begin, finish)).count()
     ftds = referrals.filter(
         first_deposit_at__gte=begin, first_deposit_at__lt=finish
     ).count()
@@ -1472,7 +1506,8 @@ def get_dashboard_chart(affiliate: Affiliate, date_from=None, date_to=None,
                 buckets[key] += 1
     elif metric in ('signups', 'ftds'):
         begin, finish = _dt_range(start, end)
-        column = 'attributed_at' if metric == 'signups' else 'first_deposit_at'
+        # A signup is the player's registration (see signed_up_between).
+        column = 'user__created_at' if metric == 'signups' else 'first_deposit_at'
         rows = AffiliateReferral.objects.filter(
             affiliate_id=affiliate.id,
             **{f'{column}__gte': begin, f'{column}__lt': finish},
@@ -1507,27 +1542,42 @@ def get_dashboard_chart(affiliate: Affiliate, date_from=None, date_to=None,
 
 
 def get_activity(affiliate: Affiliate, limit: int = 12) -> dict:
-    """Recent events, merged from referrals, deposits and payouts.
+    """Recent events, merged from referrals, first deposits and payouts.
 
     Built from real rows rather than a feed table: there is no event log in this
-    product, and three small ordered queries beat introducing one.
+    product, and three small ordered queries beat introducing one. A player
+    appears by username only. A first deposit made before the player became
+    the affiliate's is not the affiliate's event, so it is left out.
     """
     events = []
-    referrals = AffiliateReferral.objects.filter(
+    referrals = list(AffiliateReferral.objects.filter(
         affiliate_id=affiliate.id
-    ).order_by('-attributed_at')[:limit]
+    ).order_by('-attributed_at')[:limit])
+    users = {
+        row['id']: row
+        for row in User.objects.filter(id__in=[r.user_id for r in referrals])
+        .values('id', 'username', 'created_at')
+    }
     for referral in referrals:
-        if referral.attributed_at:
+        user = users.get(referral.user_id) or {}
+        name = user.get('username') or f'Player #{referral.id}'
+        attributed = referral.attributed_at
+        registered = user.get('created_at')
+        if attributed:
+            # Registered on another day: staff gave the affiliate an existing player.
+            assigned = bool(registered) and (
+                timezone.localtime(registered).date() != timezone.localtime(attributed).date())
             events.append({
                 'type': 'signup',
-                'text': f'New player signed up (P-{referral.user_id:05d})',
-                'at': _iso(referral.attributed_at),
+                'text': f'{name} became your player' if assigned
+                        else f'New player signed up ({name})',
+                'at': _iso(attributed),
             })
-        if referral.first_deposit_at:
+        if referral.first_deposit_at and (not attributed
+                                          or referral.first_deposit_at >= attributed):
             events.append({
                 'type': 'deposit',
-                'text': f'P-{referral.user_id:05d} deposited '
-                        f'{inr(referral.first_deposit_amount)}',
+                'text': f'{name} made a first deposit',
                 'at': _iso(referral.first_deposit_at),
             })
     for payout in AffiliatePayout.objects.filter(
@@ -1672,131 +1722,10 @@ def list_landing_pages() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Referrals
+# Referrals: the portal's list and detail are affiliate_plus.list_referrals and
+# referral_detail, which show an affiliate a player's username, signup date and
+# money totals, never their name, contact, wallet or adjustments.
 # ---------------------------------------------------------------------------
-
-def list_referrals(affiliate: Affiliate, *, status=None, q=None, date_from=None,
-                   date_to=None, limit=50, offset=0) -> dict:
-    qs = AffiliateReferral.objects.filter(affiliate_id=affiliate.id)
-    if status and status != 'all':
-        qs = qs.filter(status=status)
-    if date_from or date_to:
-        start, end = _range_bounds(date_from, date_to, default_days=3650)
-        begin, finish = _dt_range(start, end)
-        qs = qs.filter(attributed_at__gte=begin, attributed_at__lt=finish)
-    if q:
-        term = str(q).strip()
-        matched = User.objects.filter(
-            Q(username__icontains=term) | Q(full_name__icontains=term)
-        )
-        digits = ''.join(ch for ch in term if ch.isdigit())
-        if digits:
-            matched = matched | User.objects.filter(id=int(digits))
-        qs = qs.filter(user_id__in=matched.values('id'))
-
-    total = qs.count()
-    all_qs = AffiliateReferral.objects.filter(affiliate_id=affiliate.id)
-    counts = {
-        'all': all_qs.count(),
-        'active': all_qs.filter(status=AffiliateReferral.Status.ACTIVE).count(),
-        'dormant': all_qs.filter(status=AffiliateReferral.Status.DORMANT).count(),
-        'blocked': all_qs.filter(status=AffiliateReferral.Status.BLOCKED).count(),
-    }
-    ftd_count = all_qs.filter(first_deposit_at__isnull=False).count()
-    totals = all_qs.aggregate(
-        commission=Sum('lifetime_commission'), deposits=Sum('lifetime_deposits')
-    )
-
-    rows = list(qs.order_by('-attributed_at')[offset:offset + limit])
-    _attach_player_identity(rows)
-    link_names = dict(
-        AffiliateLink.objects.filter(affiliate_id=affiliate.id)
-        .values_list('id', 'name')
-    )
-
-    return {
-        'records': [serialize_referral(r, link_names=link_names) for r in rows],
-        'total': total,
-        'limit': limit,
-        'offset': offset,
-        'summary': {
-            'counts': counts,
-            'total_players': counts['all'],
-            'ftd_count': ftd_count,
-            'ftd_rate': round(ftd_count / counts['all'] * 100, 1) if counts['all'] else 0,
-            'total_commission': f(totals['commission'] or 0),
-            'total_deposits': f(totals['deposits'] or 0),
-        },
-    }
-
-
-def get_referral_detail(affiliate: Affiliate, referral_id: int) -> dict:
-    referral = AffiliateReferral.objects.filter(
-        id=referral_id, affiliate_id=affiliate.id
-    ).first()
-    if not referral:
-        raise ValueError('Referral not found')
-
-    _attach_player_identity([referral])
-    link_names = dict(
-        AffiliateLink.objects.filter(affiliate_id=affiliate.id).values_list('id', 'name')
-    )
-
-    # Six months of deposits. Labels come from the server because the client
-    # previously hardcoded month names, which were wrong for most of the year.
-    today = timezone.localdate().replace(day=1)
-    months = []
-    for offset in range(5, -1, -1):
-        year = today.year
-        month = today.month - offset
-        while month <= 0:
-            month += 12
-            year -= 1
-        months.append(date(year, month, 1))
-
-    labels, values = [], []
-    for month_start in months:
-        if month_start.month == 12:
-            month_end = date(month_start.year + 1, 1, 1)
-        else:
-            month_end = date(month_start.year, month_start.month + 1, 1)
-        begin, finish = _dt_range(month_start, month_end - timedelta(days=1))
-        total = AffiliateCommissionLedger.objects.filter(
-            affiliate_id=affiliate.id, referral_id=referral.id,
-            period_start__gte=begin.date(), period_start__lt=finish.date(),
-        ).aggregate(total=Sum('base_amount'))['total'] or 0
-        labels.append(month_start.strftime('%b'))
-        values.append(f(total))
-
-    entries = AffiliateCommissionLedger.objects.filter(
-        affiliate_id=affiliate.id, referral_id=referral.id
-    ).order_by('-period_start')[:20]
-
-    activity = []
-    if referral.attributed_at:
-        activity.append({'type': 'signup', 'text': 'Signed up through your link',
-                         'at': _iso(referral.attributed_at)})
-    if referral.first_deposit_at:
-        activity.append({
-            'type': 'deposit',
-            'text': f'First deposit of {inr(referral.first_deposit_amount)}',
-            'at': _iso(referral.first_deposit_at),
-        })
-    for entry in entries[:5]:
-        activity.append({
-            'type': 'commission',
-            'text': f'{entry.get_entry_type_display()} of {inr(entry.amount)}',
-            'at': _iso(entry.created_at),
-        })
-    activity.sort(key=lambda e: e['at'] or '', reverse=True)
-
-    return {
-        'referral': serialize_referral(referral, link_names=link_names),
-        'monthly_deposits': {'labels': labels, 'values': values},
-        'activity': activity,
-        'ledger': [serialize_ledger_entry(e) for e in entries],
-    }
-
 
 # ---------------------------------------------------------------------------
 # Sub-affiliate network
@@ -2314,8 +2243,7 @@ def get_reports(affiliate: Affiliate, *, breakdown='link', date_from=None,
         refs = {
             r['affiliate_id']: r
             for r in AffiliateReferral.objects.filter(
-                affiliate_id__in=child_ids, attributed_at__gte=begin,
-                attributed_at__lt=finish,
+                signed_up_between(begin, finish), affiliate_id__in=child_ids,
             ).values('affiliate_id').annotate(
                 signups=Count('id'),
                 ftds=Count('id', filter=Q(first_deposit_at__isnull=False)),
@@ -2341,7 +2269,7 @@ def get_reports(affiliate: Affiliate, *, breakdown='link', date_from=None,
 
     elif breakdown == 'country':
         referrals = AffiliateReferral.objects.filter(
-            affiliate_id=affiliate.id, attributed_at__gte=begin, attributed_at__lt=finish
+            signed_up_between(begin, finish), affiliate_id=affiliate.id,
         )
         countries = dict(
             User.objects.filter(id__in=referrals.values_list('user_id', flat=True))
@@ -2382,8 +2310,8 @@ def get_reports(affiliate: Affiliate, *, breakdown='link', date_from=None,
         refs = {
             r['link_id']: r
             for r in AffiliateReferral.objects.filter(
-                affiliate_id=affiliate.id, link_id__in=link_ids,
-                attributed_at__gte=begin, attributed_at__lt=finish,
+                signed_up_between(begin, finish), affiliate_id=affiliate.id,
+                link_id__in=link_ids,
             ).values('link_id').annotate(
                 signups=Count('id'),
                 ftds=Count('id', filter=Q(first_deposit_at__isnull=False)),

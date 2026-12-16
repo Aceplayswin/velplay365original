@@ -19,12 +19,15 @@ import {
   useAdminData,
 } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
+import { useNotificationRefresh } from '@/services/adminNotifications';
 
 export default function AgentApplicationsPage() {
   const { data, loading, error, reload } = useAdminData(
     '/api/v1/admin/agents/applications',
     [],
   );
+  // A new application lands in the list without the operator refreshing.
+  useNotificationRefresh('agent_application', () => reload({ silent: true }));
   const { data: settings } = useAdminData('/api/v1/admin/agents/settings', []);
   // Every live account, so approval can place the applicant anywhere in the
   // tree rather than only under the upline code they happened to type.

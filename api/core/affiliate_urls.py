@@ -11,7 +11,9 @@ but keeping literals first makes the intent obvious to the next reader.
 
 from django.urls import path
 
+from core import affiliate_assignment_views as assignment
 from core import affiliate_plus_views as plus
+from core import affiliate_verification_views as verification
 from core import affiliate_views as views
 
 urlpatterns = [
@@ -111,14 +113,20 @@ urlpatterns = [
     path('affiliate/program/extras', plus.programme_extras),
     path('affiliate/overview', plus.overview),
     path('affiliate/live', plus.live),
-    path('affiliate/player-bets', plus.player_bets),
-    path('affiliate/player-bets/export', plus.player_bets_export),
+    path('affiliate/dashboard/players', plus.dashboard_players),
+    # Transaction report: the affiliate's own players' deposits and withdrawals.
+    path('affiliate/transactions', plus.transactions),
+    path('affiliate/transactions/day', plus.transactions_day),
+    path('affiliate/transactions/export', plus.transactions_export),
     path('affiliate/referrals/overview', plus.referrals_overview),
     path('affiliate/referrals/export', plus.referrals_export),
     path('affiliate/reports/insights', plus.reports_insights),
     path('affiliate/reports/insights/export', plus.reports_insights_export),
     path('affiliate/payouts/export', plus.payouts_export),
     path('affiliate/profile/extra', plus.profile_extra),
+    # Commission statements: how each period's revenue share was worked out.
+    path('affiliate/statements', plus.statements),
+    path('affiliate/statements/<int:statement_id>', plus.statement_detail),
 
     # --- Admin: portal extensions (literal paths, above <int:affiliate_id>) ---
     path('admin/affiliates/ledger', plus.admin_ledger),
@@ -129,6 +137,11 @@ urlpatterns = [
     path('admin/affiliates/tiers/recalculate', plus.admin_tiers_recalculate),
     path('admin/affiliates/payouts/export', plus.admin_payouts_export),
 
+    # --- Admin: assigning players to affiliates (literal paths) ---
+    path('admin/affiliates/player-assignments', assignment.history),
+    path('admin/affiliates/player-assignments/search', assignment.search),
+    path('admin/affiliates/player-assignments/players/<int:user_id>', assignment.player),
+
     # --- Admin: affiliate list and detail ---
     path('admin/affiliates', views.admin_affiliates),
     path('admin/affiliates/<int:affiliate_id>', views.admin_affiliate_detail),
@@ -138,4 +151,11 @@ urlpatterns = [
     path('admin/affiliates/<int:affiliate_id>/kyc/<int:doc_id>/review',
          views.admin_affiliate_kyc_review),
     path('admin/affiliates/<int:affiliate_id>/controls', plus.admin_affiliate_controls),
+    path('admin/affiliates/<int:affiliate_id>/statements', plus.admin_affiliate_statements),
+    path('admin/affiliates/<int:affiliate_id>/statements/<int:statement_id>',
+         plus.admin_affiliate_statement_detail),
+    # Commission verification: recalculated from raw activity vs the ledger.
+    path('admin/affiliates/<int:affiliate_id>/verification', verification.verification),
+    path('admin/affiliates/<int:affiliate_id>/verification/export',
+         verification.verification_export),
 ]

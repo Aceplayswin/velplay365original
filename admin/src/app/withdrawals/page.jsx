@@ -9,12 +9,17 @@ import {
   Clock,
   CheckCircle2,
   XCircle,
+  Receipt,
 } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
+import { useNotificationRefresh } from '@/services/adminNotifications';
 import CashierTabs, {
   CASHIER_STATUS_OPTIONS,
+  CashierRangeBar,
+  CashierTotal,
   cashierTabCount,
 } from '@/components/admin/CashierTabs';
+import { playerLabel } from '@/components/admin/PlayerPicker';
 import {
   AdminShell,
   DataTable,
@@ -23,7 +28,6 @@ import {
   Button,
   Modal,
   Field,
-  Input,
   Select,
   Textarea,
   confirmDialog,
@@ -31,6 +35,7 @@ import {
   useAdminData,
   inr,
   fmtDate,
+  fmtDateOnly,
 } from '@/components/admin/AdminShell';
 import CopyButton from '@/components/admin/CopyButton';
 
@@ -117,23 +122,31 @@ export default function AdminWithdrawalsPage() {
   // Cards + list default to today; Filters can widen/narrow the range.
   const [dateFrom, setDateFrom] = useState(localDateISO);
   const [dateTo, setDateTo] = useState(localDateISO);
+  // One player's withdrawals ({ id, username, full_name }), or everyone's.
+  const [player, setPlayer] = useState(null);
   const today = localDateISO();
   const dateParams = useMemo(() => {
     const params = new URLSearchParams();
     if (dateFrom) params.set('dateFrom', dateFrom);
     if (dateTo) params.set('dateTo', dateTo);
+    if (player) params.set('userId', String(player.id));
     return params.toString();
-  }, [dateFrom, dateTo]);
+  }, [dateFrom, dateTo, player]);
   const { data: items, loading, reload, setData } = useAdminData(
     `/api/v1/admin/withdrawals/pending?tab=${tab}${dateParams ? `&${dateParams}` : ''}`,
-    [tab, dateFrom, dateTo],
+    [tab, dateParams],
   );
   // Badge counts load separately so they stay accurate regardless of which
   // tab's rows are currently on screen.
   const { data: counts, reload: reloadCounts } = useAdminData(
     `/api/v1/admin/withdrawals/counts${dateParams ? `?${dateParams}` : ''}`,
-    [dateFrom, dateTo],
+    [dateParams],
   );
+  // A new request lands in the list without the operator refreshing.
+  useNotificationRefresh('withdrawal', () => {
+    reload({ silent: true });
+    reloadCounts({ silent: true });
+  });
   const [rejectRow, setRejectRow] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -183,8 +196,8 @@ export default function AdminWithdrawalsPage() {
   };
 
   const columns = [
-    // Created date range lives in Filters (server-side) so cards and the list
-    // stay in sync — the column itself is display-only.
+    // The date range lives in the bar above the cards (server-side) so cards
+    // and the list stay in sync — the column itself is display-only.
     { key: 'created_at', label: 'Created', render: (r) => fmtDate(r.created_at) },
     // When the request was actually actioned, so a report shows how long it sat
     // pending rather than only when the player raised it.
@@ -232,7 +245,21 @@ export default function AdminWithdrawalsPage() {
         ),
       sortValue: (r) => r.affiliate_name || '',
     },
-    { key: 'amount', label: 'Amount', render: (r) => <span className="font-semibold text-rose-400">{inr(r.amount)}</span> },
+    {
+      key: 'amount',
+      label: 'Amount',
+      render: (r) => <span className="font-semibold text-rose-400">{inr(r.amount)}</span>,
+      // Approved payouts (a Pending or Rejected tab adds its own rows).
+      footer: (pageRows, allRows) => (
+        <CashierTotal
+          pageRows={pageRows}
+          allRows={allRows}
+          tab={tab}
+          noun="withdrawal"
+          tone="text-rose-400"
+        />
+      ),
+    },
     {
       key: 'payment_method',
       label: 'Method',
@@ -287,38 +314,107 @@ export default function AdminWithdrawalsPage() {
 
   const copy = TAB_COPY[tab];
   const sums = counts?.sums;
+  const listed = cashierTabCount(counts, 'all') ?? 0;
+  const rangeChanged = dateFrom !== today || dateTo !== today;
+
+  // Picking a player shows everything they requested in the range.
+  const pickPlayer = (next) => {
+    setPlayer(next);
+    if (next) setTab('all');
+  };
+
+  // For one player the headline is what was actually paid out, and the count
+  // of everything listed for them; for everyone, the sum per status.
+  const cards = player
+    ? [
+        {
+          label: 'Total withdrawals',
+          value: inr(sums?.approved ?? 0),
+          icon: CheckCircle2,
+          accent: 'emerald',
+          hint: `${counts?.approved ?? 0} paid out`,
+        },
+        {
+          label: 'Pending',
+          value: inr(sums?.pending ?? 0),
+          icon: Clock,
+          accent: 'amber',
+          hint: `${counts?.pending ?? 0} awaiting`,
+        },
+        {
+          label: 'Rejected',
+          value: inr(sums?.rejected ?? 0),
+          icon: XCircle,
+          accent: 'rose',
+          hint: `${counts?.rejected ?? 0} rejected`,
+        },
+        { label: 'Transactions', value: listed, icon: Receipt, accent: 'brand', hint: 'Every status' },
+      ]
+    : [
+        {
+          label: 'Total sum',
+          value: inr(sums?.total ?? 0),
+          icon: Wallet,
+          accent: 'brand',
+          hint: `${listed} withdrawals`,
+        },
+        {
+          label: 'Pending sum',
+          value: inr(sums?.pending ?? 0),
+          icon: Clock,
+          accent: 'amber',
+          hint: `${counts?.pending ?? 0} awaiting`,
+        },
+        {
+          label: 'Approved sum',
+          value: inr(sums?.approved ?? 0),
+          icon: CheckCircle2,
+          accent: 'emerald',
+          hint: `${counts?.approved ?? 0} paid out`,
+        },
+        {
+          label: 'Rejected sum',
+          value: inr(sums?.rejected ?? 0),
+          icon: XCircle,
+          accent: 'rose',
+          hint: `${counts?.rejected ?? 0} rejected`,
+        },
+      ];
 
   return (
     <AdminShell title={copy.title} subtitle={copy.subtitle(cashierTabCount(counts, tab) ?? items?.length ?? 0)}>
+      <CashierRangeBar
+        player={player}
+        onPlayer={pickPlayer}
+        dateFrom={dateFrom}
+        dateTo={dateTo}
+        onDateFrom={setDateFrom}
+        onDateTo={setDateTo}
+        onReset={
+          player || rangeChanged
+            ? () => {
+                const t = localDateISO();
+                setPlayer(null);
+                setDateFrom(t);
+                setDateTo(t);
+              }
+            : undefined
+        }
+      />
+      {player && (
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          Withdrawals
+          <span className="normal-case tracking-normal text-slate-400">
+            {' · '}
+            {playerLabel(player)} · {dateFrom ? fmtDateOnly(dateFrom) : 'all time'}
+            {dateTo && dateTo !== dateFrom ? ` to ${fmtDateOnly(dateTo)}` : ''}
+          </span>
+        </p>
+      )}
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Total sum"
-          value={inr(sums?.total ?? 0)}
-          icon={Wallet}
-          accent="brand"
-          hint={`${(counts?.pending ?? 0) + (counts?.approved ?? 0) + (counts?.rejected ?? 0)} withdrawals`}
-        />
-        <StatCard
-          label="Pending sum"
-          value={inr(sums?.pending ?? 0)}
-          icon={Clock}
-          accent="amber"
-          hint={`${counts?.pending ?? 0} awaiting`}
-        />
-        <StatCard
-          label="Approved sum"
-          value={inr(sums?.approved ?? 0)}
-          icon={CheckCircle2}
-          accent="emerald"
-          hint={`${counts?.approved ?? 0} paid out`}
-        />
-        <StatCard
-          label="Rejected sum"
-          value={inr(sums?.rejected ?? 0)}
-          icon={XCircle}
-          accent="rose"
-          hint={`${counts?.rejected ?? 0} rejected`}
-        />
+        {cards.map((card) => (
+          <StatCard key={card.label} {...card} />
+        ))}
       </div>
       <CashierTabs tab={tab} onChange={setTab} counts={counts} />
       <DataTable
@@ -333,13 +429,8 @@ export default function AdminWithdrawalsPage() {
         emptyIcon={ArrowUpFromLine}
         emptyMessage={copy.empty}
         emptyHint={copy.hint}
-        filterActive={dateFrom !== today || dateTo !== today || tab !== 'pending'}
-        onFilterClear={() => {
-          const t = localDateISO();
-          setDateFrom(t);
-          setDateTo(t);
-          setTab('pending');
-        }}
+        filterActive={tab !== 'pending'}
+        onFilterClear={() => setTab('pending')}
         filters={
           <>
             {/* Same state as the tab strip above, so picking here moves the tab
@@ -352,20 +443,6 @@ export default function AdminWithdrawalsPage() {
                   </option>
                 ))}
               </Select>
-            </Field>
-            <Field label="Created">
-              <div className="grid grid-cols-2 gap-2">
-                <Input
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => setDateFrom(e.target.value)}
-                />
-                <Input
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => setDateTo(e.target.value)}
-                />
-              </div>
             </Field>
           </>
         }

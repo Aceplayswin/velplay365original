@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, FlaskConical, Pencil, Plus, ShieldCheck, Trash2, Users } from 'lucide-react';
-import { adminApi } from '@/services/adminApi';
+import { adminApi, setAdminToken } from '@/services/adminApi';
 import {
   Button,
   Card,
@@ -200,6 +200,13 @@ export const ACCESS_SECTIONS = [
         actions: ['view', 'create', 'edit', 'delete'],
       },
       {
+        key: 'affiliate_player_assignment',
+        label: 'Player assignment',
+        description:
+          'Search players and see their affiliate history. Edit assigns, changes or removes a player’s affiliate, which moves who earns commission on them.',
+        actions: ['view', 'edit'],
+      },
+      {
         key: 'affiliate_payouts',
         label: 'Payout approvals',
         actions: ['view'],
@@ -211,6 +218,14 @@ export const ACCESS_SECTIONS = [
         description: 'Approve, reject or claw back calculated commission.',
         actions: ['view'],
         extras: [{ key: 'approve', label: 'Approve / reject' }],
+      },
+      {
+        key: 'affiliate_commission_verification',
+        label: 'Commission verification',
+        description:
+          'Recalculate an affiliate’s commission from their players’ activity and compare it with what was generated. Export downloads every player’s figures.',
+        actions: ['view'],
+        extras: [{ key: 'export', label: 'Export' }],
       },
       { key: 'affiliate_settings', label: 'Global settings', actions: ['view', 'edit'] },
       { key: 'affiliate_audit', label: 'Fraud / audit', actions: ['view'] },
@@ -378,11 +393,20 @@ export function UsersPanel() {
         });
         toast.success('User created');
       } else {
-        await adminApi(`/api/v1/admin/staff/${editing.id}`, {
+        const saved = await adminApi(`/api/v1/admin/staff/${editing.id}`, {
           method: 'PATCH',
           body: JSON.stringify(body),
         });
-        toast.success('User updated');
+        // Changing your own password signs out every other device. The API
+        // returns a fresh token so this one stays signed in.
+        if (saved?.token) setAdminToken(saved.token);
+        toast.success(
+          body.password
+            ? saved?.token
+              ? 'Password changed. Your other devices have been signed out.'
+              : 'Password changed. This user has been signed out everywhere.'
+            : 'User updated',
+        );
       }
       setEditing(null);
       reload();

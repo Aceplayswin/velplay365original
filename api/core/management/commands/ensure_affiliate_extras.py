@@ -32,6 +32,7 @@ CREATE TABLE `affiliate_extras` (
   `settlement_days` varchar(100) DEFAULT NULL,
   `tier_locked` tinyint(1) NOT NULL DEFAULT '0',
   `website` varchar(255) DEFAULT NULL,
+  `transactions_export` tinyint(1) DEFAULT NULL,
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -55,6 +56,8 @@ def table_exists(cursor, table: str) -> bool:
 LATE_COLUMNS = (
     ('settlement_cycle', "varchar(20) NOT NULL DEFAULT 'default'", 'revshare_basis'),
     ('settlement_days', 'varchar(100) DEFAULT NULL', 'settlement_cycle'),
+    # NULL follows the programme's transaction-report export switch.
+    ('transactions_export', 'tinyint(1) DEFAULT NULL', 'website'),
 )
 
 

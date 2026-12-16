@@ -1,6 +1,9 @@
 'use client';
 
-import { X, DollarSign, TrendingUp, Banknote, Wallet, UserPlus, ArrowDown, Gamepad2, Loader2 } from 'lucide-react';
+import {
+  X, TrendingUp, Banknote, UserPlus, UserCheck, ArrowDown, ArrowDownToLine, ArrowUpFromLine,
+  CalendarDays, Gamepad2, Trophy, Loader2,
+} from 'lucide-react';
 import { useAffiliateData } from '../../../../hooks/useAffiliateData';
 import { DataState } from '../../../../components/ui/DataState';
 import { fmtDateShort, inr, relativeTime } from '../../../../lib/format';
@@ -17,6 +20,7 @@ const STATUS_DOT = {
 // Maps the API's activity `type` onto an icon.
 const ACTIVITY_ICONS = {
   signup:     UserPlus,
+  assigned:   UserCheck,
   deposit:    Banknote,
   commission: ArrowDown,
   active:     Gamepad2,
@@ -33,20 +37,26 @@ export default function ReferralDetailPanel({ referralId, onClose }) {
   );
 
   const player = data?.referral;
+  const totals = player?.totals ?? {};
   const monthly = data?.monthly_deposits ?? { labels: [], values: [] };
   const activity = data?.activity ?? [];
 
   const maxDep = Math.max(...(monthly.values.length ? monthly.values : [0]), 1);
 
 
+  // Everything the panel knows about the player: signup date and their money
+  // while yours, beside your own commission. No name, contact or wallet.
   const statCards = player
     ? [
-        { label: 'Lifetime Deposits', value: inr(player.lifetime_deposits), icon: DollarSign, accent: 'text-brand-600 dark:text-brand-400' },
+        { label: 'Signup Date', value: fmtDateShort(player.signed_up_at), icon: CalendarDays, accent: 'text-sky-600 dark:text-sky-400' },
         { label: 'Commission Earned', value: inr(player.lifetime_commission), icon: TrendingUp, accent: 'text-emerald-600 dark:text-emerald-400' },
-        { label: 'First Deposit', value: player.ftd_amount > 0 ? inr(player.ftd_amount) : '—', icon: Banknote, accent: 'text-sky-600 dark:text-sky-400' },
-        { label: 'Current Balance', value: inr(player.current_balance), icon: Wallet, accent: 'text-violet-600 dark:text-violet-400' },
+        { label: 'Total Deposit', value: inr(totals.deposits), icon: ArrowDownToLine, accent: 'text-brand-600 dark:text-brand-400' },
+        { label: 'Total Withdrawal', value: inr(totals.withdrawals), icon: ArrowUpFromLine, accent: 'text-rose-600 dark:text-rose-400' },
+        { label: 'Total Stakes', value: inr(totals.stakes), icon: Gamepad2, accent: 'text-violet-600 dark:text-violet-400' },
+        { label: 'Total Winnings', value: inr(totals.wins), icon: Trophy, accent: 'text-amber-600 dark:text-amber-400' },
       ]
     : [];
+  const since = player && fmtDateShort(player.attributed_at);
 
   return (
    
@@ -71,13 +81,13 @@ export default function ReferralDetailPanel({ referralId, onClose }) {
               {loading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                (player?.full_name || 'P').trim().charAt(0).toUpperCase()
+                (player?.username || 'P').trim().charAt(0).toUpperCase()
               )}
             </div>
 
             <div>
               <h2 className="text-base font-black font-display text-slate-900 dark:text-slate-100">
-                {player ? player.full_name || player.player_ref : 'Loading…'}
+                {player ? player.username : 'Loading…'}
               </h2>
 
               {player && (
@@ -86,11 +96,8 @@ export default function ReferralDetailPanel({ referralId, onClose }) {
                   <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">
                     {player.status}
                   </span>
-                  {player.username && (
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500">· {player.username}</span>
-                  )}
-                  {player.country_code && (
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500">· {player.country_code}</span>
+                  {since !== fmtDateShort(player.signed_up_at) && (
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">· Yours since {since}</span>
                   )}
                   {player.source_link_name && (
                     <span className="text-[10px] text-slate-400 dark:text-slate-500">
@@ -124,7 +131,8 @@ export default function ReferralDetailPanel({ referralId, onClose }) {
 
           {/* Monthly deposit chart */}
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/50 p-4 transition-colors duration-300">
-            <h3 className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-3">Monthly Deposits</h3>
+            <h3 className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">Monthly Deposits</h3>
+            <p className="mb-3 mt-0.5 text-[10px] text-slate-400 dark:text-slate-500">Completed deposits while this player is yours</p>
             <div className="flex items-end gap-2 h-28">
               {monthly.values.map((val, i) => (
                 <div key={monthly.labels[i] ?? i} className="flex-1 flex flex-col items-center gap-1">
@@ -183,7 +191,7 @@ export default function ReferralDetailPanel({ referralId, onClose }) {
           {/* Privacy note */}
           <div className="text-center">
             <p className="text-[10px] text-slate-400 dark:text-slate-500">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-bold">🔒 Privacy</span> — Aggregated stats only. No player contact details are shared.
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-bold">🔒 Privacy</span> — Username and totals only. No name, contact, wallet or payment details are shared.
             </p>
           </div>
           </DataState>

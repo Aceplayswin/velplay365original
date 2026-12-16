@@ -8,6 +8,7 @@ import {
   AdminShell,
   DataTable,
   Input,
+  LedgerTypeCell,
   Select,
   StatusBadge,
   TxReference,
@@ -17,11 +18,15 @@ import {
   fmtTime,
 } from '@/components/admin/AdminShell';
 
+// The manual_* values are not ledger types: the API maps them to manual
+// adjustments of each wallet, and "Bonus credit" to promotions only.
 const TYPE_OPTIONS = [
   { value: 'deposit', label: 'Deposit' },
   { value: 'withdrawal', label: 'Withdrawal' },
-  { value: 'adjustment', label: 'Adjustment' },
-  { value: 'bonus_credit', label: 'Bonus credit' },
+  { value: 'manual_adjustment', label: 'Manual adjustment (all)' },
+  { value: 'manual_real_money', label: 'Manual · Real Money' },
+  { value: 'manual_bonus_money', label: 'Manual · Bonus Money' },
+  { value: 'bonus_credit', label: 'Bonus credit (promotion)' },
   { value: 'bet_settlement', label: 'Bet settlement' },
   { value: 'refund', label: 'Refund' },
 ];
@@ -130,7 +135,8 @@ export default function AdminTransactionsPage() {
     {
       key: 'type',
       label: 'Type',
-      render: (r) => <span className="capitalize text-slate-300">{r.type.replace(/_/g, ' ')}</span>,
+      // A manual adjustment names the wallet it moved: Real Money or Bonus Money.
+      render: (r) => <LedgerTypeCell row={r} />,
     },
     {
       key: 'balance_before',
@@ -271,7 +277,7 @@ export default function AdminTransactionsPage() {
               <Select
                 value={draft.type}
                 onChange={(e) => setDraft((d) => ({ ...d, type: e.target.value }))}
-                className="w-36 text-xs"
+                className="w-48 text-xs"
               >
                 <option value="">All</option>
                 {TYPE_OPTIONS.map((o) => (
@@ -301,7 +307,7 @@ export default function AdminTransactionsPage() {
             </div>
           </div>
         }
-        searchKeys={['username', 'full_name', 'bet_id', 'reference_number', 'game_name', 'game_provider', 'description']}
+        searchKeys={['username', 'full_name', 'bet_id', 'reference_number', 'game_name', 'game_provider', 'description', 'adjustment_category_label']}
         searchPlaceholder="Search transactions…"
         noun="transaction"
         pageSize={20}

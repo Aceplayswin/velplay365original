@@ -1449,14 +1449,16 @@ def serialize_round(r: GameRound, bet_id: str | None = None) -> dict:
     }
 
 
-def get_play_history(user_id: int, limit: int = 40, offset: int = 0) -> dict:
+def get_play_history(user_id: int, limit: int = 40, offset: int = 0,
+                     game_type: str | None = None) -> dict:
     """Paginated session history for a user (My Games / play records).
 
     Launch-only sessions (entered a game, never staked) are excluded — they are
-    not bets and must not appear as zero-amount history rows.
+    not bets and must not appear as zero-amount history rows. ``game_type``
+    ('casino' or 'sports') keeps one side only.
     """
-    sessions = GameSessionRepository.list_for_user(user_id, limit, offset)
-    total = GameSessionRepository.count_for_user(user_id)
+    sessions = GameSessionRepository.list_for_user(user_id, limit, offset, game_type)
+    total = GameSessionRepository.count_for_user(user_id, game_type)
     records = [serialize_session(s) for s in sessions]
     if offset == 0 and not records:
         status_code = 'no-records-found'
@@ -1490,9 +1492,10 @@ def get_session_rounds(user_id: int, session_uid: str) -> dict:
     }
 
 
-def get_user_pnl(user_id: int) -> dict:
-    """Aggregate betting profit/loss for a user."""
-    pnl = GameRoundRepository.user_pnl(user_id)
+def get_user_pnl(user_id: int, game_type: str | None = None) -> dict:
+    """Aggregate betting profit/loss for a user, optionally for one game type
+    ('casino' or 'sports')."""
+    pnl = GameRoundRepository.user_pnl(user_id, game_type)
     return {
         'total_bet': float(pnl['total_bet']),
         'total_win': float(pnl['total_win']),

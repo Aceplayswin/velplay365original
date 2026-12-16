@@ -35,9 +35,9 @@ class User(models.Model):
     last_login_at = models.DateTimeField(null=True, blank=True)
     # Id of the most recently issued login token. Every login overwrites this,
     # so a token from an earlier device stops verifying (see
-    # core/middleware.py:require_auth) — only one device stays signed in at a
-    # time per player account. Admin logins don't touch it, so admins can be
-    # signed in on several devices at once.
+    # core/middleware.py): only one device stays signed in at a time per
+    # account, player or admin. An admin's also changes when their password
+    # does, and is cleared when someone else changes it.
     active_session_id = models.CharField(max_length=64, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -163,6 +163,81 @@ class Transaction(models.Model):
 
     class Meta:
         db_table = 'transactions'
+
+
+class ManualWalletAdjustment(models.Model):
+    """Who made a manual wallet adjustment, and what it did to the wallet.
+
+    One row per manual add/deduct, written in the same database transaction as
+    its ledger row (``transaction_id``). The ledger row says which wallet moved
+    (see ``core.wallet_adjustments``); this row adds the admin responsible and
+    the balance before and after, which reports and reconciliation need.
+
+    Plain integer columns rather than ForeignKeys, like the affiliate ledger:
+    the record must outlive a deleted staff account, and deleting a transaction
+    or player must not make Django read a table an older database may lack.
+
+    Created by ``python manage.py ensure_manual_wallet_adjustments``.
+    Adjustments made before the table existed simply have no row.
+    """
+
+    class Source(models.TextChoices):
+        CONSOLE = 'console', 'Admin console'
+        SUPER_ADMIN = 'super_admin', 'Super Admin'
+
+    id = models.BigAutoField(primary_key=True)
+    transaction_id = models.BigIntegerField(unique=True)
+    user_id = models.BigIntegerField()
+    # real_money / bonus_money (core.wallet_adjustments.CATEGORIES).
+    wallet = models.CharField(max_length=20)
+    # Signed, as on the ledger row: a deduction is negative.
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    balance_before = models.DecimalField(max_digits=18, decimal_places=2)
+    balance_after = models.DecimalField(max_digits=18, decimal_places=2)
+    # users.id of the staff member, and their username at the time, so the
+    # record still names them after the account is renamed or removed.
+    admin_id = models.BigIntegerField(null=True, blank=True)
+    admin_label = models.CharField(max_length=255, null=True, blank=True)
+    source = models.CharField(max_length=20, choices=Source.choices,
+                              default=Source.CONSOLE)
+    ip_address = models.CharField(max_length=45, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'manual_wallet_adjustments'
+
+
+class PlayerBankAccount(models.Model):
+    """A bank account a player has saved for withdrawals.
+
+    The withdraw page lists these so the player picks one instead of typing
+    the details on every request (see ``core.bank_accounts``). A withdrawal
+    copies the details into its own ``reference_number`` when it is raised, so
+    editing or deleting an account later never changes a request already in
+    the admin queue.
+
+    ``user_id`` is a plain integer column, like ``ManualWalletAdjustment``: the
+    table's own foreign key (ON DELETE CASCADE) removes the rows with the
+    player, and deleting a player does not make Django read a table an older
+    database may lack.
+
+    Created by ``python manage.py ensure_player_bank_accounts``.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    user_id = models.BigIntegerField()
+    account_name = models.CharField(max_length=100)
+    account_number = models.CharField(max_length=20)
+    ifsc = models.CharField(max_length=11)
+    bank_name = models.CharField(max_length=100)
+    # Set each time a withdrawal is raised to this account; the withdraw page
+    # pre-selects the most recently used one.
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'player_bank_accounts'
 
 
 class WithdrawalStage(models.Model):
@@ -680,13 +755,26 @@ class PlatformSetting(models.Model):
         db_table = 'platform_settings'
 
 
+# Card layouts the admin can pick for a home banner or a promotion poster:
+#   poster       the image alone, full width (the original look)
+#   image_left   split: image on the left; heading, description, button right
+#   image_right  the same, mirrored
+# Must match admin/src/components/admin/SplitLayoutFields.jsx and the theme5
+# SplitBanner (web/src/themes/theme5/components/SplitBanner.jsx).
+CARD_LAYOUTS = ('poster', 'image_left', 'image_right')
+
+
 class Banner(models.Model):
-    """Home-page hero carousel banner, managed by this product's own admin."""
+    """Home-page hero carousel banner, managed by this product's own admin.
+    ``layout`` / ``description`` / ``button_text``: see CARD_LAYOUTS."""
 
     id = models.BigAutoField(primary_key=True)
     title = models.CharField(max_length=150, null=True, blank=True)
     image_url = models.CharField(max_length=500)
     link_url = models.CharField(max_length=500, null=True, blank=True)
+    layout = models.CharField(max_length=20, default='poster')
+    description = models.TextField(null=True, blank=True)
+    button_text = models.CharField(max_length=60, null=True, blank=True)
     sort_order = models.IntegerField(default=0)
     status = models.CharField(max_length=20, default='draft')
     created_at = models.DateTimeField(auto_now_add=True)
@@ -698,12 +786,16 @@ class Banner(models.Model):
 
 class PromotionPoster(models.Model):
     """Offer poster for the public /promotions page (image + optional link).
-    Distinct from Bonus catalogue rows served at GET /promotions."""
+    Distinct from Bonus catalogue rows served at GET /promotions.
+    ``layout`` / ``description`` / ``button_text``: see CARD_LAYOUTS."""
 
     id = models.BigAutoField(primary_key=True)
     title = models.CharField(max_length=150, null=True, blank=True)
     image_url = models.CharField(max_length=500)
     link_url = models.CharField(max_length=500, null=True, blank=True)
+    layout = models.CharField(max_length=20, default='poster')
+    description = models.TextField(null=True, blank=True)
+    button_text = models.CharField(max_length=60, null=True, blank=True)
     sort_order = models.IntegerField(default=0)
     status = models.CharField(max_length=20, default='draft')
     created_at = models.DateTimeField(auto_now_add=True)

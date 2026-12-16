@@ -23,6 +23,9 @@ urlpatterns = [
     path('wallet/deposit/proof', views.wallet_deposit_proof),
     path('wallet/deposit/<int:tx_id>/confirm', views.wallet_deposit_confirm),
     path('wallet/withdraw', views.wallet_withdraw),
+    # Saved bank accounts the withdraw page offers (core.bank_accounts)
+    path('wallet/bank-accounts', views.wallet_bank_accounts),
+    path('wallet/bank-accounts/<int:account_id>', views.wallet_bank_account_detail),
     path('wallet/transactions', views.wallet_transactions),
     # Bonuses / promotions (player-facing)
     path('promotions', views.promotions_list),
@@ -125,6 +128,8 @@ urlpatterns = [
     path('admin/demo/reset', demo_views.demo_reset),
     # Manage admin (staff accounts) — super-admin only for writes
     path('admin/access/me', views.admin_access_me),
+    # Console notifications: polled while the panel is open, nothing is pushed.
+    path('admin/notifications/feed', views.admin_notifications_feed),
     path('admin/staff', views.admin_staff),
     path('admin/staff/create', views.admin_staff_create),
     path('admin/staff/<int:staff_id>', views.admin_staff_update),

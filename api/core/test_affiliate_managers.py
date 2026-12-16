@@ -27,7 +27,7 @@ from core.affiliate_models import (Affiliate, AffiliateClick, AffiliateCommissio
 from core.auth_jwt import sign_token
 from core.backoffice_models import StaffGroup, StaffGroupPermission
 from core.models import Transaction, User
-from core.services import hash_password
+from core.services import hash_password, start_admin_session
 from tenants.state import get_current_tenant_id
 
 PANEL = '/api/v1/affiliate-manager'
@@ -60,7 +60,7 @@ class Base(TestCase):
         self.admin = User.objects.create(
             username='owner', role=User.Role.ADMIN, password_hash=hash_password('x' * 12),
         )
-        self.admin_token = sign_token({'sub': self.admin.id, 'role': 'admin'})
+        self.admin_token = start_admin_session(self.admin)
         self.mine = self._affiliate('MINE', 'Mine Media', total_commission=Decimal('100'))
         self.other = self._affiliate('OTHER', 'Other Media', total_commission=Decimal('900'))
         self.manager = self._create_manager('ravi')
@@ -307,12 +307,18 @@ class PerformanceTests(Base):
         self.assertEqual(totals['deposits'], 500)
         self.assertEqual(totals['withdrawals'], 120)
 
-    def test_bonus_is_money_added_by_hand_and_never_a_deduction(self):
+    def test_bonus_is_bonus_money_added_by_hand_and_never_a_deduction(self):
         player = self._player('p1', self.mine, attributed_at=self.today)
         self._transaction(player, Transaction.TxType.DEPOSIT, Decimal('500'))
         # Wallet adjustments are stored signed: a deduction is negative.
-        self._transaction(player, Transaction.TxType.ADJUSTMENT, Decimal('300'))
-        self._transaction(player, Transaction.TxType.ADJUSTMENT, Decimal('-80'))
+        for amount in (Decimal('300'), Decimal('-80')):
+            Transaction.objects.create(
+                user=player, type=Transaction.TxType.BONUS_CREDIT, amount=amount,
+                status=Transaction.Status.COMPLETED, payment_method='manual_bonus_money')
+        # A manual Real Money addition is not a bonus.
+        Transaction.objects.create(
+            user=player, type=Transaction.TxType.ADJUSTMENT, amount=Decimal('40'),
+            status=Transaction.Status.COMPLETED, payment_method='manual_real_money')
 
         totals = self._performance().json()['totals']
         self.assertEqual(totals['bonus'], 300)
@@ -405,10 +411,12 @@ class ManagerListTotalsTests(Base):
         Transaction.objects.filter(id=tx.id).update(updated_at=when)
 
     def _adjust(self, player, amount, when):
-        """A console wallet adjustment: signed, and written already completed, so
-        created_at is when the money moved. updated_at is left at now on purpose."""
-        tx = Transaction.objects.create(user=player, type=Transaction.TxType.ADJUSTMENT,
-                                        amount=amount, status=Transaction.Status.COMPLETED)
+        """A console Bonus Money adjustment: signed, and written already
+        completed, so created_at is when the money moved. updated_at is left at
+        now on purpose."""
+        tx = Transaction.objects.create(user=player, type=Transaction.TxType.BONUS_CREDIT,
+                                        amount=amount, status=Transaction.Status.COMPLETED,
+                                        payment_method='manual_bonus_money')
         Transaction.objects.filter(id=tx.id).update(created_at=when)
 
     def _commission(self, affiliate, amount, when, key,
@@ -513,7 +521,8 @@ class ManagerListTotalsTests(Base):
         self.assertEqual({r['username']: r['bonus'] for r in detail['referred_users']},
                          {'p1': 300, 'p4': 150})
 
-    def test_portal_referrals_show_bonus(self):
+    def test_portal_referrals_never_show_bonus(self):
+        """The console shows manual Bonus Money; an affiliate never sees it."""
         self._seed()
         Affiliate.objects.filter(id=self.mine.id).update(onboarding_complete=True)
         token = sign_token({'sub': self.mine.id, 'role': 'affiliate'})
@@ -521,18 +530,20 @@ class ManagerListTotalsTests(Base):
         res = self._call('get', '/api/v1/affiliate/referrals/overview', token)
         self.assertEqual(res.status_code, 200, res.content)
         body = res.json()
-        self.assertEqual(body['summary']['bonus'], 450)
+        self.assertNotIn('bonus', body['summary'])
         self.assertEqual(body['summary']['deposits'], 1500)
-        self.assertEqual({r['username']: r['money']['bonus'] for r in body['records']},
-                         {'p1': 300, 'p4': 150})
+        self.assertEqual({r['username']: r['totals']['deposits'] for r in body['records']},
+                         {'p1': 500, 'p4': 1000})
+        self.assertNotIn('bonus', json.dumps(body['records']))
 
         res = self._call('get', '/api/v1/affiliate/referrals/export', token)
         self.assertEqual(res.status_code, 200)
         lines = list(csv.reader(io.StringIO(b''.join(res.streaming_content).decode())))
-        header_at = next(i for i, row in enumerate(lines) if row[:1] == ['Player'])
+        header_at = next(i for i, row in enumerate(lines) if row[:1] == ['Username'])
+        self.assertNotIn('Bonus', lines[header_at])
         rows = [dict(zip(lines[header_at], row)) for row in lines[header_at + 1:]]
-        self.assertEqual({r['Username']: (float(r['Deposits']), float(r['Bonus'])) for r in rows},
-                         {'p1': (500.0, 300.0), 'p4': (1000.0, 150.0)})
+        self.assertEqual({r['Username']: float(r['Deposits']) for r in rows},
+                         {'p1': 500.0, 'p4': 1000.0})
 
     def test_detail_figures_cover_the_range(self):
         self._seed()
@@ -860,7 +871,14 @@ class TrustBoundaryTests(Base):
         for role in ('admin', 'user', 'affiliate', 'agent'):
             # Same id as the manager: only the role may tell them apart.
             token = sign_token({'sub': self.manager.id, 'role': role, 'sid': 'x'})
-            self.assertEqual(self._call('get', f'{PANEL}/affiliates', token).status_code, 403, role)
+            # An admin token is refused before the panel sees it: 'x' is not a
+            # session the console issued (core/middleware.py).
+            expected = 401 if role == 'admin' else 403
+            self.assertEqual(self._call('get', f'{PANEL}/affiliates', token).status_code,
+                             expected, role)
+        # A real console session is turned away by role.
+        self.assertEqual(
+            self._call('get', f'{PANEL}/affiliates', self.admin_token).status_code, 403)
 
     def test_panel_requires_a_token(self):
         for path in ('me', 'dashboard', 'affiliates', f'affiliates/{self.mine.id}'):
@@ -962,7 +980,7 @@ class ConsoleTests(Base):
         staff = User.objects.create(
             username='desk', role=User.Role.ADMIN, staff_group_id=group.id,
         )
-        token = sign_token({'sub': staff.id, 'role': 'admin'})
+        token = start_admin_session(staff)
 
         self.assertEqual(self._call('get', CONSOLE, token).status_code, 403)
 

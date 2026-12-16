@@ -59,7 +59,6 @@ function presetRange(preset) {
 }
 
 const DEFAULT_FEATURES = {
-  player_bets: false,
   live_estimate: false,
   sub_affiliate_players: false,
   tier_ladder: false,

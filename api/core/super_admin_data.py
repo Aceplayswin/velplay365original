@@ -47,6 +47,7 @@ from django.db.models import Count, ProtectedError, Q, RestrictedError
 # Not imported by core.models, so its tables are only registered once something
 # imports the module. The console must list them regardless of import order.
 from core import backoffice_models  # noqa: F401
+from core import wallet_adjustments
 from core.data_export import _is_sensitive
 from tenants.state import tenant_atomic
 
@@ -88,6 +89,7 @@ _GROUP_ORDER = {key: i for i, (key, _) in enumerate(GROUPS)}
 
 _GROUP_OF = {
     'users': 'players', 'user_settings': 'players', 'wallets': 'players',
+    'player_bank_accounts': 'players',
     'transactions': 'finance', 'withdrawal_stages': 'finance',
     'banners': 'content', 'promotion_posters': 'content', 'faqs': 'content',
     'platform_settings': 'system',
@@ -190,7 +192,16 @@ EXCLUDED = frozenset({
 
 # Audit trails are structured files under api/logs and are not exposed through
 # the database data channel.
-READ_ONLY = frozenset()
+#
+# The player-affiliate assignment history is shown but never edited here: the
+# commission engine splits earnings on its rows, so it may only change through
+# the console's assign action, which records who made each change. The manual
+# wallet adjustment records are the same: they name the admin behind each
+# adjustment for the reports, and are only written by the adjustment itself.
+# Commission statements are the engine's record of how each period's
+# commission was worked out; an edit here would no longer match the ledger.
+READ_ONLY = frozenset({'affiliate_player_assignments', 'manual_wallet_adjustments',
+                       'affiliate_commission_statements'})
 
 # Plain integer columns that hold another table's id without a ForeignKey. Real
 # ForeignKeys are discovered automatically; these are listed so the console can
@@ -214,10 +225,21 @@ SOFT_REFS = {
     ('affiliate_commission_ledger', 'source_affiliate_id'): 'affiliates',
     ('affiliate_commission_ledger', 'payout_id'): 'affiliate_payouts',
     ('affiliate_commission_ledger', 'run_id'): 'affiliate_commission_runs',
+    ('affiliate_commission_statements', 'affiliate_id'): 'affiliates',
+    ('affiliate_commission_statements', 'run_id'): 'affiliate_commission_runs',
     ('affiliate_payouts', 'method_id'): 'affiliate_payout_methods',
     ('affiliate_fraud_flags', 'referral_id'): 'affiliate_referrals',
     ('affiliate_extras', 'affiliate_id'): 'affiliates',
     ('affiliate_manager_assignments', 'affiliate_id'): 'affiliates',
+    ('affiliate_player_assignments', 'user_id'): 'users',
+    ('affiliate_player_assignments', 'referral_id'): 'affiliate_referrals',
+    ('affiliate_player_assignments', 'from_affiliate_id'): 'affiliates',
+    ('affiliate_player_assignments', 'to_affiliate_id'): 'affiliates',
+    ('affiliate_player_assignments', 'assigned_by'): 'users',
+    ('manual_wallet_adjustments', 'transaction_id'): 'transactions',
+    ('manual_wallet_adjustments', 'user_id'): 'users',
+    ('manual_wallet_adjustments', 'admin_id'): 'users',
+    ('player_bank_accounts', 'user_id'): 'users',
     ('notifications', 'user_id'): 'users',
     ('notifications', 'affiliate_id'): 'affiliates',
     ('bonus_excluded_affiliates', 'bonus_id'): 'bonuses',
@@ -1175,17 +1197,21 @@ def _require_cents(values: dict, name: str = 'amount', *, allow_zero=False) -> D
     return amount
 
 
-def _adjust_main_balance(user_id, values: dict) -> str:
+def _adjust_balance(user_id, values: dict, actor) -> str:
     from core import admin_services
-    from core.models import Wallet
+    from core.models import ManualWalletAdjustment, Wallet
 
     amount = _require_cents(values)
     notes = values.get('notes') or f'Super Admin adjustment: {amount:+}'
     try:
-        result = admin_services.wallet_adjustment(user_id, amount, notes)
+        result = admin_services.wallet_adjustment(
+            user_id, amount, notes, values['wallet'], admin_id=actor,
+            source=ManualWalletAdjustment.Source.SUPER_ADMIN)
     except Wallet.DoesNotExist:
         raise DataError('This player has no wallet.', 404)
-    return (f'Main balance adjusted by {amount:+,.2f}. '
+    except ValueError as exc:
+        raise DataError(str(exc), 400)
+    return (f'{result["category_label"]} balance adjusted by {amount:+,.2f}. '
             f'New balance: {result["new_balance"]:,.2f}.')
 
 
@@ -1195,11 +1221,19 @@ def _sign_out(obj, values, actor) -> str:
 
 
 _ADJUST_INPUTS = (
+    # No default on purpose: every manual adjustment names its wallet.
+    _input('wallet', 'Wallet', 'choice', required=True,
+           choices=[(key, meta['label'])
+                    for key, meta in wallet_adjustments.CATEGORIES.items()],
+           help='Real Money moves the main balance; Bonus Money the bonus balance.'),
     _input('amount', 'Amount', 'decimal', required=True,
-           help='Positive credits the main balance, negative debits it.',
+           help='Positive credits the chosen wallet, negative debits it.',
            placeholder='e.g. 500 or -250'),
     _input('notes', 'Note', 'text', placeholder='Shown on the ledger entry'),
 )
+_ADJUST_DESCRIPTION = ('Credit or debit the Real Money (main) or Bonus Money balance. '
+                       'Recorded on the transaction ledger as a manual adjustment '
+                       'of the chosen wallet.')
 _REASON = _input('reason', 'Reason', 'text', required=True,
                  help='The account holder is shown this.')
 
@@ -1335,18 +1369,16 @@ def _actions() -> dict[str, tuple]:
 
     return {
         'users': (
-            Action('adjust_balance', 'Adjust main balance',
-                   lambda user, values, actor: _adjust_main_balance(user.id, values),
-                   description='Credit or debit the main balance. Recorded as an '
-                               'adjustment on the transaction ledger.',
+            Action('adjust_balance', 'Adjust balance',
+                   lambda user, values, actor: _adjust_balance(user.id, values, actor),
+                   description=_ADJUST_DESCRIPTION,
                    inputs=_ADJUST_INPUTS, applies=is_player),
             player_sign_out,
         ),
         'wallets': (
-            Action('adjust_balance', 'Adjust main balance',
-                   lambda wallet, values, actor: _adjust_main_balance(wallet.user_id, values),
-                   description='Credit or debit the main balance. Recorded as an '
-                               'adjustment on the transaction ledger.',
+            Action('adjust_balance', 'Adjust balance',
+                   lambda wallet, values, actor: _adjust_balance(wallet.user_id, values, actor),
+                   description=_ADJUST_DESCRIPTION,
                    inputs=_ADJUST_INPUTS),
         ),
         'transactions': (

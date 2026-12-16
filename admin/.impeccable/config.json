@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/app/affiliates/settings/_components/NgrDeductions.jsx"
+        ],
+        "createdAt": "2026-12-08T15:40:47.080Z",
+        "reason": "Claude: existing page style - the replaced NGR section in the committed settings page.jsx (HEAD line 262) used the same border-l-4 border-l-indigo-500, and the page's amber section still does"
+      }
+    ]
+  }
+}

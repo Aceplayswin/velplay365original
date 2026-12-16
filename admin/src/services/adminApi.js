@@ -50,6 +50,46 @@ export function clearAdminToken() {
   localStorage.removeItem('admin_role');
 }
 
+// Why the console last signed this browser out, shown once on the login page.
+const SIGNOUT_REASON_KEY = 'admin_signout_reason';
+
+/** Read and forget the reason for the last forced sign-out, if any. */
+export function takeSignoutReason() {
+  try {
+    const reason = sessionStorage.getItem(SIGNOUT_REASON_KEY);
+    sessionStorage.removeItem(SIGNOUT_REASON_KEY);
+    return reason;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sign this browser out after a 401 and go to the login page. An account holds
+ * one console session at a time, so a 401 with SESSION_REVOKED means it signed
+ * in elsewhere or its password changed. Keep the API's message to show there.
+ */
+async function signOutAfter401(res) {
+  const body = await res.json().catch(() => ({}));
+  clearAdminToken();
+  if (typeof window === 'undefined') return;
+  if (body.code === 'SESSION_REVOKED' && body.error) {
+    try {
+      sessionStorage.setItem(SIGNOUT_REASON_KEY, body.error);
+    } catch {
+      // Storage blocked: the login page just won't say why.
+    }
+  }
+  window.location.href = '/login';
+}
+
+/**
+ * Fired on window after every request other than GET succeeds, with
+ * `detail.path`. Lets parts of the console that show the same data elsewhere
+ * (the sidebar's pending counters) update without each page telling them.
+ */
+export const ADMIN_WRITE_EVENT = 'admin:write';
+
 export async function adminApi(path, options = {}) {
   const token = getAdminToken();
 
@@ -63,10 +103,12 @@ export async function adminApi(path, options = {}) {
   });
 
   if (res.status === 401) {
-    clearAdminToken();
-    if (typeof window !== 'undefined') {
-      window.location.href = '/login';
-    }
+    // The token changed while this request was in flight: this browser just
+    // changed its own password and was given a new one. The API refused the
+    // request before acting on it, so it is safe to send again.
+    const current = getAdminToken();
+    if (token && current && current !== token) return adminApi(path, options);
+    await signOutAfter401(res);
     throw new Error('Session expired');
   }
 
@@ -74,7 +116,11 @@ export async function adminApi(path, options = {}) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error ?? 'Request failed');
   }
-  return res.json();
+  const body = await res.json();
+  if ((options.method ?? 'GET').toUpperCase() !== 'GET' && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ADMIN_WRITE_EVENT, { detail: { path } }));
+  }
+  return body;
 }
 
 /**
@@ -86,6 +132,10 @@ export async function adminDownload(path, filename) {
   const res = await fetch(`${API_URL}${path}`, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...dataEnvHeaders() },
   });
+  if (res.status === 401) {
+    await signOutAfter401(res);
+    throw new Error('Session expired');
+  }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error ?? 'Download failed');
@@ -113,10 +163,7 @@ export async function adminUploadImage(file) {
   });
 
   if (res.status === 401) {
-    clearAdminToken();
-    if (typeof window !== 'undefined') {
-      window.location.href = '/login';
-    }
+    await signOutAfter401(res);
     throw new Error('Session expired');
   }
 

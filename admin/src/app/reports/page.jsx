@@ -28,8 +28,11 @@ import { SheetViewer } from '@/components/admin/SheetViewer';
 const DESCRIPTIONS = {
   users: 'Every registered player with balance, deposits, withdrawals, bets and P/L.',
   transactions: 'All money movements — deposits, withdrawals, bonuses, settlements.',
-  deposits: 'Player deposits and manual wallet credits, with method and reference.',
-  withdrawals: 'Withdrawal requests and manual wallet debits, with approval status.',
+  deposits:
+    'Payment deposits and every manual adjustment, each with its category and the admin responsible. Excel adds a Totals sheet keeping payment and manual totals apart.',
+  withdrawals: 'Payout requests with method, payout details and approval status.',
+  'manual-adjustments':
+    'Every manual add or deduct with the admin responsible and the balance before and after, split into Real Money and Bonus Money columns.',
   'bet-history': 'Play sessions per player: provider, stakes, payouts, wallet and result.',
   rounds: 'Individual game rounds, including unsettled ones, with the provider.',
   bonuses: 'Issued bonuses with wagering progress.',

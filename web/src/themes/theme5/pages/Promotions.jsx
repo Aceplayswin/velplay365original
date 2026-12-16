@@ -1,12 +1,14 @@
 'use client';
 
 // Theme5 Promotions — offer posters from admin Content → Promotions
-// (image grid on /promotions, not bonus claim cards).
+// (image grid on /promotions, not bonus claim cards). Each poster is either a
+// full-width image or a split card (image one side, text the other), as the
+// admin chose per poster.
 
 import { Gift } from 'lucide-react';
 import { usePromotionPosters } from '@/hooks/usePromotionPosters';
-import PromotionPosterCard from '@/components/PromotionPosterCard';
 import { T5Card } from '../components/ui';
+import PromotionCard from '../components/PromotionCard';
 
 export default function Theme5Promotions() {
   const { posters, loading } = usePromotionPosters();
@@ -41,7 +43,7 @@ export default function Theme5Promotions() {
       ) : (
         <div className="mt-4 grid gap-4">
           {posters.map((p) => (
-            <PromotionPosterCard
+            <PromotionCard
               key={p.id}
               poster={p}
               className="bg-white shadow-sm transition hover:shadow-md"

@@ -293,6 +293,17 @@ def _bulk_status_change(admin_id: int, ids: list, action: str, reason=None) -> d
 
 
 
+# The admin's choice for one affiliate's transaction-report downloads, and the
+# value stored for it: None follows the programme switch.
+EXPORT_CHOICES = {'default': None, 'allow': True, 'block': False}
+
+
+def _export_choice(value) -> str:
+    if value is None:
+        return 'default'
+    return 'allow' if value else 'block'
+
+
 def get_affiliate_controls(affiliate_id: int) -> dict:
     affiliate = Affiliate.objects.select_related('parent').filter(id=affiliate_id).first()
     if not affiliate:
@@ -311,6 +322,9 @@ def get_affiliate_controls(affiliate_id: int) -> dict:
         'basis_options': [{'value': k, 'label': v} for k, v in plus.BASIS_LABELS.items()],
         'tier_locked': bool(extra.get('tier_locked')),
         'website': extra.get('website') or '',
+        'transactions_export': _export_choice(extra.get('transactions_export')),
+        'transactions_export_default': plus._bool(settings,
+                                                  'portal_transactions_export_enabled'),
         'tier': plus.tier_status(affiliate, settings),
         'live': live,
         'overview': plus.get_overview(affiliate)['deal'],
@@ -343,6 +357,12 @@ def update_affiliate_controls(affiliate_id: int, admin_id: int, payload: dict) -
         fields['tier_locked'] = bool(payload['tierLocked'])
     if 'website' in payload:
         fields['website'] = (str(payload['website'] or '').strip()[:255]) or None
+    if 'transactionsExport' in payload:
+        choice = payload['transactionsExport']
+        if choice not in EXPORT_CHOICES:
+            raise ValueError('Choose whether this affiliate may download transaction '
+                             'reports: default, allow or block.')
+        fields['transactions_export'] = EXPORT_CHOICES[choice]
     if fields:
         plus.save_extra(affiliate.id, **fields)
         admin_svc._staff_audit(

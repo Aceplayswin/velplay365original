@@ -14,6 +14,7 @@ import {
 } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
 import { Percent, DollarSign, Clock, ShieldAlert, Loader2 } from 'lucide-react';
+import NgrDeductions from './_components/NgrDeductions';
 import PortalSettings from './_components/PortalSettings';
 
 /**
@@ -258,19 +259,8 @@ export default function GlobalSettingsPage() {
           </section>
         </div>
 
-        {/* How revenue share is calculated — informational */}
-        <section className="rounded-xl border border-slate-800 border-l-4 border-l-indigo-500 bg-slate-900 p-5 sm:p-6">
-          <h3 className="text-lg font-semibold text-white">Revenue-share base (NGR)</h3>
-          <p className="mt-2 text-sm text-slate-300">
-            Per referred player, per day: <span className="font-mono text-indigo-300">NGR = Deposits − Withdrawals − Claimed bonus − Player net winnings</span>,
-            where player net winnings = wins − stakes on settled rounds (a net loss adds to NGR) and a bonus counts once its wagering is completed.
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Every affiliate uses this unless set otherwise on their Portal &amp; Advanced tab (GGR legacy or Net deposits).
-            Each settlement cycle starts from zero — a negative result is never carried into the next cycle.
-            Approved and paid commission is never recalculated.
-          </p>
-        </section>
+        {/* How revenue share is calculated, and the rates it deducts */}
+        <NgrDeductions settings={settings} onChange={handleChange} />
 
         {/* Network Overrides */}
         <section className="rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
@@ -313,11 +303,6 @@ export default function GlobalSettingsPage() {
               checked={Boolean(settings.deduct_bonus_from_ngr)}
               onChange={(v) => handleChange('deduct_bonus_from_ngr', v)}
               label="Deduct bonus costs (legacy GGR basis only)"
-            />
-            <Toggle
-              checked={Boolean(settings.negative_ngr_carry_forward)}
-              onChange={(v) => handleChange('negative_ngr_carry_forward', v)}
-              label="Net a losing day against later days of the same settlement cycle (weekly / monthly)"
             />
           </div>
         </section>

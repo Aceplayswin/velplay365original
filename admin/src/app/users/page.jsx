@@ -5,6 +5,7 @@ import { Users, Wallet, PlusCircle, MinusCircle, UserPlus } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
 import PlayerProfileModal from '@/components/admin/PlayerProfileModal';
 import {
+  ADJUSTMENT_WALLETS,
   AdminShell,
   DataTable,
   StatusBadge,
@@ -82,7 +83,9 @@ export default function AdminUsersPage() {
     [applied, serverQuery],
   );
   const { data: users, loading, reload } = useAdminData(listPath, [listPath]);
-  const { data: affiliateData } = useAdminData('/api/v1/admin/affiliates?limit=1000');
+  // `view=options`: names for the filter only, without each affiliate's
+  // lifetime player money figures (which the full list computes).
+  const { data: affiliateData } = useAdminData('/api/v1/admin/affiliates?limit=1000&view=options');
   const affiliates = Array.isArray(affiliateData)
     ? affiliateData
     : affiliateData?.records ?? [];
@@ -105,7 +108,8 @@ export default function AdminUsersPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [adjustUser, setAdjustUser] = useState(null);
   const [adjustMode, setAdjustMode] = useState('add'); // 'add' | 'deduct'
-  const [adjustBalanceType, setAdjustBalanceType] = useState('main');
+  // '' until the admin picks Real Money or Bonus Money; never preselected.
+  const [adjustWallet, setAdjustWallet] = useState('');
   const [adjustAmount, setAdjustAmount] = useState('');
   const [adjustNotes, setAdjustNotes] = useState('');
   const [busy, setBusy] = useState(false);
@@ -153,10 +157,15 @@ export default function AdminUsersPage() {
     }
   };
 
+  const adjustWalletMeta = ADJUSTMENT_WALLETS.find((w) => w.value === adjustWallet) ?? null;
+  const adjustCurrentBalance = adjustWalletMeta
+    ? Number(adjustUser?.[adjustWalletMeta.balanceKey]) || 0
+    : null;
+
   const openAdjust = (user) => {
     setAdjustUser(user);
     setAdjustMode('add');
-    setAdjustBalanceType('main');
+    setAdjustWallet('');
     setAdjustAmount('');
     setAdjustNotes('');
   };
@@ -305,6 +314,10 @@ export default function AdminUsersPage() {
 
   const submitAdjust = async (e) => {
     e.preventDefault();
+    if (!adjustWalletMeta) {
+      toast.error('Choose the wallet: Real Money or Bonus Money');
+      return;
+    }
     const magnitude = Math.abs(parseFloat(adjustAmount) || 0);
     if (!magnitude) {
       toast.error('Enter an amount greater than 0');
@@ -318,11 +331,11 @@ export default function AdminUsersPage() {
         body: JSON.stringify({
           amount: signedAmount,
           notes: adjustNotes,
-          balance_type: adjustBalanceType,
+          wallet_category: adjustWalletMeta.value,
         }),
       });
       toast.success(
-        `${inr(magnitude)} ${adjustMode === 'deduct' ? 'deducted from' : 'added to'} ${adjustBalanceType} balance`,
+        `${inr(magnitude)} ${adjustMode === 'deduct' ? 'deducted from' : 'added to'} ${adjustWalletMeta.label}`,
       );
       setAdjustUser(null);
       setAdjustAmount('');
@@ -663,13 +676,14 @@ export default function AdminUsersPage() {
               form="adjust-form"
               type="submit"
               variant={adjustMode === 'deduct' ? 'danger' : 'success'}
-              disabled={busy}
+              disabled={busy || !adjustWalletMeta}
+              title={adjustWalletMeta ? undefined : 'Choose Real Money or Bonus Money first'}
             >
               {busy
                 ? 'Applying…'
-                : adjustMode === 'deduct'
-                ? 'Deduct money'
-                : 'Add money'}
+                : `${adjustMode === 'deduct' ? 'Deduct' : 'Add'} ${
+                    adjustWalletMeta ? adjustWalletMeta.label : 'money'
+                  }`}
             </Button>
           </>
         }
@@ -678,24 +692,47 @@ export default function AdminUsersPage() {
           <p className="text-sm text-slate-400">
             Adjusting balance for{' '}
             <span className="font-semibold text-white">{adjustUser?.full_name || adjustUser?.username}</span>
-            {' · current balance '}
-            <span className="font-semibold text-white">
-              {inr(
-                adjustBalanceType === 'bonus'
-                  ? adjustUser?.bonus_balance
-                  : adjustUser?.main_balance,
-              )}
-            </span>
           </p>
 
-          <Field label="Balance">
-            <Select
-              value={adjustBalanceType}
-              onChange={(e) => setAdjustBalanceType(e.target.value)}
-            >
-              <option value="main">Main balance</option>
-              <option value="bonus">Bonus balance</option>
-            </Select>
+          {/* Mandatory: the adjustment is booked to the wallet chosen here and
+              no other, so nothing is preselected. */}
+          <Field label="Wallet (required)">
+            <div role="radiogroup" aria-label="Wallet" className="grid grid-cols-2 gap-2">
+              {ADJUSTMENT_WALLETS.map((w) => {
+                const selected = adjustWallet === w.value;
+                return (
+                  <button
+                    key={w.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setAdjustWallet(w.value)}
+                    className={`rounded-lg border px-3.5 py-2.5 text-left transition ${
+                      selected
+                        ? 'border-indigo-500/60 bg-indigo-500/15'
+                        : 'border-slate-700 hover:border-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`block text-sm font-semibold ${
+                        selected ? 'text-indigo-200' : 'text-slate-200'
+                      }`}
+                    >
+                      {w.label}
+                    </span>
+                    <span className="block text-xs text-slate-500">{w.hint}</span>
+                    <span className="mt-1 block text-xs tabular-nums text-slate-400">
+                      Balance {inr(adjustUser?.[w.balanceKey])}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {!adjustWalletMeta && (
+              <p className="mt-1.5 text-xs text-amber-400">
+                Choose Real Money or Bonus Money before adding or deducting.
+              </p>
+            )}
           </Field>
 
           <Field label="Action">
@@ -747,7 +784,7 @@ export default function AdminUsersPage() {
             </div>
           </Field>
 
-          {adjustAmount && !Number.isNaN(parseFloat(adjustAmount)) && (
+          {adjustWalletMeta && adjustAmount && !Number.isNaN(parseFloat(adjustAmount)) && (
             <div
               className={`rounded-lg border px-3.5 py-2.5 text-sm ${
                 adjustMode === 'deduct'
@@ -757,14 +794,12 @@ export default function AdminUsersPage() {
             >
               {adjustMode === 'deduct' ? 'Deducting' : 'Adding'}{' '}
               <span className="font-semibold">{inr(Math.abs(parseFloat(adjustAmount) || 0))}</span>
+              {adjustMode === 'deduct' ? ' from ' : ' to '}
+              <span className="font-semibold">{adjustWalletMeta.label}</span>
               {' — new balance will be '}
               <span className="font-semibold">
                 {inr(
-                  (Number(
-                    adjustBalanceType === 'bonus'
-                      ? adjustUser?.bonus_balance
-                      : adjustUser?.main_balance
-                  ) || 0) +
+                  adjustCurrentBalance +
                     (adjustMode === 'deduct' ? -1 : 1) * Math.abs(parseFloat(adjustAmount) || 0)
                 )}
               </span>

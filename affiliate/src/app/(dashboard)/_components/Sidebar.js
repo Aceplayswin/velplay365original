@@ -19,7 +19,7 @@ import {
   Settings,
   LogOut,
   ChevronRight,
-  Gamepad2,
+  ArrowLeftRight,
   X
 } from 'lucide-react';
 
@@ -27,12 +27,7 @@ const NAV = [
   { label: 'Dashboard', icon: LayoutDashboard, href: '/dashboard' },
   { label: 'Links & Creatives', icon: Link2, href: '/links' },
   { label: 'Referrals', icon: Users, href: '/referrals' },
-  {
-    label: 'Player Activity',
-    icon: Gamepad2,
-    href: '/player-activity',
-    feature: 'player_bets'
-  },
+  { label: 'Transactions', icon: ArrowLeftRight, href: '/transactions' },
   { label: 'Sub-Affiliates', icon: GitBranch, href: '/network' },
   { label: 'Earnings', icon: TrendingUp, href: '/finance/earnings' },
   { label: 'Payouts', icon: Wallet, href: '/finance/payouts' },

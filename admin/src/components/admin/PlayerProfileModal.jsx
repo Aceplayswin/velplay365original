@@ -15,6 +15,7 @@ import {
   Circle,
   CircleDollarSign,
   FileText,
+  Handshake,
   Hash,
   Info,
   List,
@@ -31,10 +32,14 @@ import {
   StatusBadge,
   TxReference,
   Pagination,
+  CashierAmount,
+  CashierCategoryBadge,
+  LedgerTypeCell,
   inr,
   fmtDate,
 } from './AdminShell';
 import { EditResultButton, RoundResultModal, useCanEditRoundResults } from './RoundResultModal';
+import { PlayerAffiliatePanel, useAssignmentAccess } from './AffiliateAssignment';
 
 const dash = (v) =>
   v === null || v === undefined || v === '' ? '—' : v;
@@ -166,11 +171,15 @@ const PROFILE_TABS = [
   { id: 'sports', label: 'Sports', icon: Target, count: (d) => d.sports_bets?.length ?? 0 },
 ];
 
-function ProfileTabs({ tab, onChange, detail }) {
+// Shown only to roles that can view player affiliate assignment, and never
+// in the Demo section, which has no affiliates.
+const AFFILIATE_TAB = { id: 'affiliate', label: 'Affiliate', icon: Handshake };
+
+function ProfileTabs({ tab, onChange, detail, tabs = PROFILE_TABS }) {
   return (
     <div className="border-b border-slate-800 pb-3">
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Player sections">
-        {PROFILE_TABS.map((item) => {
+        {tabs.map((item) => {
           const active = tab === item.id;
           const count = item.count?.(detail);
           const Icon = item.icon;
@@ -603,6 +612,9 @@ export default function PlayerProfileModal({
   const [editingRound, setEditingRound] = useState(null);
   const [tab, setTab] = useState('games');
   const canEditResults = useCanEditRoundResults();
+  const affiliateAccess = useAssignmentAccess();
+  const tabs = affiliateAccess.canView ? [...PROFILE_TABS, AFFILIATE_TAB] : PROFILE_TABS;
+  const [assigning, setAssigning] = useState(false);
 
   // A different player opens on Games. Account details stay on screen either way.
   useEffect(() => {
@@ -614,7 +626,7 @@ export default function PlayerProfileModal({
       open={open}
       // Escape reaches every open modal; keep the profile up while it is a
       // dialog stacked on top of it being dismissed.
-      onClose={() => !selectedBet && !editingRound && onClose?.()}
+      onClose={() => !selectedBet && !editingRound && !assigning && onClose?.()}
       title="User Details"
       size="2xl"
     >
@@ -653,7 +665,22 @@ export default function PlayerProfileModal({
             </div>
           </Panel>
 
-          <ProfileTabs tab={tab} onChange={setTab} detail={d} />
+          <ProfileTabs tab={tab} onChange={setTab} detail={d} tabs={tabs} />
+
+          {/* ---------------- Affiliate assignment ---------------- */}
+          {tab === 'affiliate' && affiliateAccess.canView && (
+            <Panel title="Affiliate">
+              <PlayerAffiliatePanel
+                userId={d.id}
+                canEdit={affiliateAccess.canEdit}
+                // The Affiliate User row above and the list behind read the
+                // player again, so they show the new affiliate.
+                onChanged={() => onRefresh?.()}
+                onEditingChange={setAssigning}
+                compact
+              />
+            </Panel>
+          )}
 
           {/* ---------------- Game statistics ---------------- */}
           {tab === 'games' && (
@@ -725,14 +752,25 @@ export default function PlayerProfileModal({
             noun="deposit"
             columns={[
               { label: 'ID', render: (r) => r.id },
-              { label: 'Type', render: (r) => txTypeLabel(r.type) },
+              // Regular deposit or one of the four manual adjustments, like
+              // the Deposits page; a refund keeps its type.
+              {
+                label: 'Type',
+                render: (r) =>
+                  r.cashier_category ? <CashierCategoryBadge row={r} /> : txTypeLabel(r.type),
+              },
               { label: 'Modified', render: (r) => fmtDate(r.updated_at) },
               { label: 'Created', render: (r) => fmtDate(r.created_at) },
               { label: 'Web', render: (r) => dash(d.country_code) },
-              { label: 'Payment Method(ID)', render: (r) => dash(r.payment_method) },
+              {
+                label: 'Payment Method(ID)',
+                // A manual adjustment has no payment method; its Type says what it is.
+                render: (r) => dash(r.adjustment_category ? null : r.payment_method),
+              },
               { label: 'Country', render: () => dash(d.country_code) },
-              { label: 'Amount', render: (r) => inr(r.amount) },
+              { label: 'Amount', render: (r) => <CashierAmount row={r} /> },
               { label: 'Status', render: (r) => <StatusBadge status={r.status} /> },
+              { label: 'Adjusted by', render: (r) => dash(r.adjusted_by) },
               // Adjustment note, or why a deposit was rejected — same text the
               // Deposits queue shows in its Reason column.
               {
@@ -790,11 +828,8 @@ export default function PlayerProfileModal({
               { label: 'Game Name', render: (r) => dash(r.game_name) },
               {
                 label: 'Type',
-                render: (r) => (
-                  <span className="capitalize">
-                    {String(r.type || '').replace(/_/g, ' ')}
-                  </span>
-                ),
+                // A manual adjustment names its wallet: Real Money or Bonus Money.
+                render: (r) => <LedgerTypeCell row={r} />,
               },
               {
                 label: 'Balance Before',

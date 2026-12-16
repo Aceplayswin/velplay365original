@@ -34,8 +34,10 @@ __all__ = [
     'AffiliateAuditLog',
     'AffiliateLoginChallenge',
     'AffiliateCommissionRun',
+    'AffiliateCommissionStatement',
     'Notification',
     'AffiliateExtra',
+    'AffiliatePlayerAssignment',
 ]
 
 
@@ -604,6 +606,56 @@ class AffiliateCommissionRun(models.Model):
         db_table = 'affiliate_commission_runs'
 
 
+class AffiliateCommissionStatement(models.Model):
+    """How one affiliate's revenue share was worked out for one commission
+    period (their settlement cycle), kept by the commission engine.
+
+    NGR = GGR - bonuses - provider fees - payment costs, summed over the
+    affiliate's eligible players, and commission = NGR x rate (nothing when
+    NGR is not positive). While the period is open the nightly run rewrites the
+    row with the period so far; ``through_date`` is the last day included.
+    ``details`` holds the per-provider fees and per-player lines.
+
+    ``settled_amount`` is commission of this period already approved, paid,
+    rejected or clawed back before the run, which the run never pays again, and
+    ``posted_amount`` is what the run left pending on top of it.
+
+    Created by ``python manage.py ensure_affiliate_commission_statements``.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    affiliate_id = models.BigIntegerField()
+    period_start = models.DateField()
+    period_end = models.DateField()
+    through_date = models.DateField()
+    cycle = models.CharField(max_length=20, default='default')
+    basis = models.CharField(max_length=20, default='ngr')
+    players = models.IntegerField(default=0)
+    stakes = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    wins = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    ggr = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    bonus_cost = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    provider_fees = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    payment_costs = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    deposits = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    withdrawals = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    ngr = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    rate = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    commission = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    settled_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    posted_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    override_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    details = models.JSONField(null=True, blank=True)
+    run_id = models.BigIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        app_label = 'core'
+        db_table = 'affiliate_commission_statements'
+        unique_together = (('affiliate_id', 'period_start'),)
+
+
 class Notification(models.Model):
     """In-app notification for exactly one of a player, a staff member or an
     affiliate. The table shipped with init.sql from the start but had no model
@@ -638,8 +690,9 @@ class AffiliateExtra(models.Model):
     """
 
     class RevshareBasis(models.TextChoices):
-        # The programme standard: deposits - withdrawals - claimed bonus - GGR.
-        NGR = 'ngr', 'NGR (deposits - withdrawals - claimed bonus - GGR)'
+        # The programme standard: GGR - bonuses - provider fees - payment costs
+        # over the commission period (core.affiliate_ngr).
+        NGR = 'ngr', 'NGR (GGR - bonuses - provider fees - payment costs)'
         # The original calculation (stakes - wins), kept for partners on it.
         GGR = 'ggr', 'GGR (stakes - wins), legacy'
         NET_DEPOSIT = 'net_deposit', 'Net deposits (deposits - withdrawals)'
@@ -668,9 +721,58 @@ class AffiliateExtra(models.Model):
     # When set, the automatic tier ladder never moves this affiliate.
     tier_locked = models.BooleanField(default=False)
     website = models.CharField(max_length=255, null=True, blank=True)
+    # May this affiliate download their transaction report? None follows the
+    # programme switch (portal_transactions_export_enabled); True or False is
+    # the admin's choice for this affiliate alone.
+    transactions_export = models.BooleanField(null=True, default=None)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         app_label = 'core'
         db_table = 'affiliate_extras'
+
+
+class AffiliatePlayerAssignment(models.Model):
+    """One admin change to which affiliate a player belongs.
+
+    A player otherwise keeps their first attribution forever (see
+    ``AffiliateReferral``). Staff can assign, change, or remove it from the
+    console, and every such change is a row here: who did it, when, and why.
+
+    The rows also tell the commission engine when a player changed hands.
+    Activity before ``assigned_at`` earns for ``from_affiliate_id`` and activity
+    after it earns for ``to_affiliate_id`` (see ``core.affiliate_assignment``).
+    Either side is NULL when the player had, or is left with, no affiliate.
+
+    ``referral_id`` is the ``affiliate_referrals`` row involved. A change moves
+    that row to the new affiliate, so the id stays the same. A removal deletes
+    the row, so the id is all that remains, and ``snapshot`` keeps the state the
+    engine still needs to settle the old affiliate's final hours.
+
+    Plain integer columns rather than ForeignKeys, like the ledger: the history
+    must outlive a deleted affiliate or referral, and deleting an affiliate must
+    not make Django read a table an older database may not have yet.
+
+    Created by ``python manage.py ensure_affiliate_player_assignments``.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    user_id = models.BigIntegerField()
+    referral_id = models.BigIntegerField(null=True, blank=True)
+    from_affiliate_id = models.BigIntegerField(null=True, blank=True)
+    to_affiliate_id = models.BigIntegerField(null=True, blank=True)
+    # The moment the change takes effect. Commission splits here.
+    assigned_at = models.DateTimeField()
+    # users.id of the staff member, and their username at the time, so the
+    # record still names them after the account is renamed or removed.
+    assigned_by = models.BigIntegerField(null=True, blank=True)
+    assigned_by_label = models.CharField(max_length=255, null=True, blank=True)
+    reason = models.CharField(max_length=500, null=True, blank=True)
+    ip_address = models.CharField(max_length=45, null=True, blank=True)
+    snapshot = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        app_label = 'core'
+        db_table = 'affiliate_player_assignments'

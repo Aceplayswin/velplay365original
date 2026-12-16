@@ -18,12 +18,15 @@ import {
   useAdminData,
 } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
+import { useNotificationRefresh } from '@/services/adminNotifications';
 
 export default function AffiliateApplicationsPage() {
   const { data, loading, error, reload } = useAdminData(
     '/api/v1/admin/affiliates/applications',
     [],
   );
+  // A new application lands in the list without the operator refreshing.
+  useNotificationRefresh('affiliate_application', () => reload({ silent: true }));
   const { data: settings } = useAdminData('/api/v1/admin/affiliates/settings', []);
 
   const [approveRow, setApproveRow] = useState(null);

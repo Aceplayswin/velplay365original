@@ -111,10 +111,13 @@ export default function ReferralsPage() {
     },
   ];
 
+  // The players' own money while they are yours: completed deposits and
+  // withdrawals, settled stakes and winnings. Never bonuses or adjustments.
   const moneyCards = [
-    ['Deposits', summary?.deposits, 'text-emerald-600 dark:text-emerald-400'],
-    ['Bonus', summary?.bonus, 'text-emerald-600 dark:text-emerald-400'],
-    ['Withdrawals', summary?.withdrawals, 'text-rose-600 dark:text-rose-400'],
+    ['Total deposits', summary?.deposits, 'text-emerald-600 dark:text-emerald-400'],
+    ['Total withdrawals', summary?.withdrawals, 'text-rose-600 dark:text-rose-400'],
+    ['Total stakes', summary?.stakes, 'text-slate-900 dark:text-slate-100'],
+    ['Total winnings', summary?.wins, 'text-amber-600 dark:text-amber-400'],
   ];
 
   const resetPage = (setter) => (value) => {
@@ -154,7 +157,8 @@ export default function ReferralsPage() {
           </h1>
 
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Track all referred players, their deposits, and commission earned.
+            Your referred players: when they signed up, what they deposited, withdrew, staked
+            and won while yours, and the commission they earned you.
           </p>
         </div>
 
@@ -217,12 +221,12 @@ export default function ReferralsPage() {
 
         {/* Player money for the selected window */}
         {summary && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {moneyCards.map(([text, value, tone]) => (
               <div key={text} className="glass rounded-2xl bg-white/70 dark:bg-slate-900/70 border border-slate-200/60 dark:border-slate-800/80 p-4">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">{text}</span>
                 <span className={`mt-1 block font-display text-lg font-black ${tone}`}>{inr(value ?? 0)}</span>
-                <span className="text-[10px] text-slate-400">{isCycle ? 'Current cycle' : 'All time'}</span>
+                <span className="text-[10px] text-slate-400">{isCycle ? 'Current cycle' : 'Since they became yours'}</span>
               </div>
             ))}
           </div>

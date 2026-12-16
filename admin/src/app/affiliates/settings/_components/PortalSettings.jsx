@@ -57,7 +57,7 @@ export default function PortalSettings({ settings, onChange }) {
           <LayoutDashboard className="text-emerald-500" size={20} />
           <h3 className="text-lg font-semibold text-white">Partner Portal Features</h3>
         </div>
-        <p className="mb-5 text-sm text-slate-400">What affiliates can see in their portal. Nothing here changes how commission is calculated.</p>
+        <p className="mb-5 text-sm text-slate-400">What affiliates can see in their portal. Nothing here changes how commission is calculated. Affiliates always see players by username and totals only, never round-by-round play.</p>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div>
             <Toggle checked={Boolean(settings.portal_live_estimate_enabled)} onChange={(v) => onChange('portal_live_estimate_enabled', v)}
@@ -65,14 +65,14 @@ export default function PortalSettings({ settings, onChange }) {
             <Hint>Dashboard panel showing deposits, gameplay and estimated commission since the last commission run.</Hint>
           </div>
           <div>
-            <Toggle checked={Boolean(settings.portal_player_bets_enabled)} onChange={(v) => onChange('portal_player_bets_enabled', v)}
-              label="Player bets & activity" />
-            <Hint>Round-by-round wagers of referred players (username, game, stake, payout). Turn off to show aggregates only.</Hint>
+            <Toggle checked={Boolean(settings.portal_transactions_export_enabled)} onChange={(v) => onChange('portal_transactions_export_enabled', v)}
+              label="Affiliates can download transaction reports" />
+            <Hint>CSV of their own players&apos; deposits and withdrawals. The default for every affiliate; an affiliate&apos;s Advanced tab can allow or block it for them alone.</Hint>
           </div>
           <div>
             <Toggle checked={Boolean(settings.portal_show_sub_affiliate_players)} onChange={(v) => onChange('portal_show_sub_affiliate_players', v)}
               label="Parents can see sub-affiliates' players" />
-            <Hint>Adds a Sub-affiliates source filter to Referrals and Player Activity. Their commission stays hidden.</Hint>
+            <Hint>Adds a Sub-affiliates source filter to Referrals. Their commission stays hidden.</Hint>
           </div>
           <Field label="Live refresh interval (seconds)" hint="How often live panels and the notification bell re-sync. 10–600.">
             <Input type="number" min="10" max="600" value={settings.portal_refresh_seconds ?? 30}

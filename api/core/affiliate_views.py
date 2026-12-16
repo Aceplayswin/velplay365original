@@ -24,6 +24,7 @@ from django.views.decorators.http import require_http_methods
 
 from core import affiliate_admin_services as admin_svc
 from core import affiliate_manager_services as manager_svc
+from core import affiliate_plus as plus
 from core import affiliate_services as svc
 from core.affiliate_auth import require_affiliate
 from core.geo import detect_geo_from_ip
@@ -325,7 +326,7 @@ def creatives(request):
 @require_affiliate()
 @require_http_methods(['GET'])
 def referrals(request):
-    return JsonResponse(svc.list_referrals(
+    return JsonResponse(plus.list_referrals(
         request.affiliate,
         status=request.GET.get('status'),
         q=request.GET.get('q'),
@@ -340,7 +341,7 @@ def referrals(request):
 @require_http_methods(['GET'])
 def referral_detail(request, referral_id):
     try:
-        return JsonResponse(svc.get_referral_detail(request.affiliate, referral_id))
+        return JsonResponse(plus.referral_detail(request.affiliate, referral_id))
     except ValueError as e:
         return _error_response(e, 404)
 
@@ -717,7 +718,20 @@ def admin_application_request_info(request, affiliate_id):
 @require_http_methods(['GET'])
 def admin_affiliates(request):
     """With ``from``/``to`` (YYYY-MM-DD) each row's figures cover only that
-    range; without them, everything to date."""
+    range; without them, everything to date.
+
+    ``view=options`` returns only id, code, name, email and status for
+    pickers, without the per-player money figures or the summary.
+    """
+    if request.GET.get('view') == 'options':
+        return JsonResponse(admin_svc.list_affiliate_options(
+            status=request.GET.get('status'),
+            tier=request.GET.get('tier'),
+            commission_type=request.GET.get('commissionType'),
+            q=request.GET.get('q'),
+            limit=_optional_limit(request),
+            offset=_int_param(request, 'offset', 0),
+        ))
     try:
         start, end = manager_svc._requested_range(
             request.GET.get('from'), request.GET.get('to'))

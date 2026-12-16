@@ -21,6 +21,10 @@ export default function DealDetailsModal({ overview, onClose }) {
     ['Commission model', deal.commission_type_label],
     deal.commission_type !== 'cpa' && ['Revenue share', `${deal.revshare_rate}%`],
     deal.commission_type !== 'cpa' && ['Calculated on', deal.basis_label],
+    deal.commission_type !== 'cpa' && deal.basis === 'ngr' && deal.ngr_costs
+      && ['Provider fees', `${deal.ngr_costs.provider_fee_default_rate}% of game provider GGR${deal.ngr_costs.provider_fee_varies ? ' (varies by provider)' : ''}`],
+    deal.commission_type !== 'cpa' && deal.basis === 'ngr' && deal.ngr_costs
+      && ['Payment costs', `${deal.ngr_costs.payment_cost_deposit_rate}% of deposits, ${deal.ngr_costs.payment_cost_withdrawal_rate}% of withdrawals`],
     deal.commission_type !== 'revenue_share' && ['CPA per qualified player', inr(deal.cpa_amount)],
     deal.commission_type !== 'revenue_share' && deal.cpa_min_first_deposit > 0
       && ['Minimum first deposit for CPA', inr(deal.cpa_min_first_deposit)],
@@ -32,13 +36,15 @@ export default function DealDetailsModal({ overview, onClose }) {
       && ['Reach it within', `First ${deal.min_redeposits} deposit(s)`],
     deal.qualification_required && deal.qualification_period_days > 0
       && ['Qualification window', `${deal.qualification_period_days} days from signup`],
-    ['Commission calculated', 'Daily, for the previous day'],
+    ['Commission calculated', deal.commission_type === 'cpa'
+      ? 'Daily, for the previous day'
+      : 'Daily, over your commission period so far'],
     ['Settlement cycle', deal.settlement_label
       || (deal.auto_approve_days ? `Automatic after ${deal.auto_approve_days} days` : 'Reviewed by the partner team')],
     deal.next_settlement_at && ['Next settlement', fmtDateShort(deal.next_settlement_at)],
     ['Minimum payout', inr(deal.payout_threshold)],
     ['Payout cycle', CYCLE_LABELS[deal.payout_cycle] || label(deal.payout_cycle)],
-    deal.commission_type !== 'cpa' && ['Losing days', deal.negative_carry_forward ? 'Carried forward against later revenue' : 'Not carried forward'],
+    deal.commission_type !== 'cpa' && ['Losing days', 'Netted within the commission period; a period below zero pays nothing'],
     deal.has_parent && deal.override_rate > 0 && ['Sponsor override', `${deal.override_rate}% of your commission`],
     ['Attribution window', `${deal.cookie_window_days} days after a click`],
     tier?.label && ['Partner tier', tier.label],

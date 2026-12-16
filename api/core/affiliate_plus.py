@@ -24,11 +24,11 @@ from __future__ import annotations
 
 import logging
 import secrets
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db import DatabaseError
-from django.db.models import Count, F, Max, Q, Sum
+from django.db.models import Count, F, Max, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -37,15 +37,15 @@ from core.affiliate_models import (Affiliate, AffiliateAuditLog, AffiliateClick,
                                    AffiliateCommissionRun, AffiliateExtra,
                                    AffiliateLink, AffiliateReferral)
 from core.affiliate_services import (DEFAULT_PROGRAM_SETTINGS, ZERO,
-                                     _attach_player_identity, _available_balance,
-                                     _descendant_ids, _dt_range, _iso,
-                                     _range_bounds, audit, commission_rate_for,
+                                     _available_balance, _descendant_ids, _dt_range,
+                                     _iso, _range_bounds, audit, commission_rate_for,
                                      cpa_amount_for, f, get_program_settings,
                                      get_reports, inr, min_deposit_for,
                                      min_redeposits_for, money, notify,
                                      override_rate_for, payout_threshold_for,
                                      qualification_period_for,
-                                     qualification_required, serialize_referral)
+                                     qualification_required, serialize_ledger_entry,
+                                     signed_up_between)
 from core.models import GameRound, Transaction, User, UserBonus
 from tenants.state import tenant_atomic
 
@@ -55,18 +55,17 @@ SCHEMA_HINT = ('This feature needs a database update. Ask an administrator to ru
                '"python manage.py ensure_affiliate_extras".')
 
 # The revenue-share base. 'ngr' is the programme standard and every affiliate's
-# default: per player, deposits - withdrawals - claimed bonus - player net
-# winnings (wins - stakes on settled rounds). A player's net win lowers NGR and
-# a net loss raises it. 'ggr' is the original calculation, kept selectable.
+# default: GGR - bonuses - provider fees - payment costs over the commission
+# period (core.affiliate_ngr). 'ggr' (stakes - wins) and 'net_deposit' are
+# older bases an admin can keep a partner on.
 BASIS_LABELS = {
-    'ngr': 'NGR (deposits - withdrawals - claimed bonus - player net winnings)',
+    'ngr': 'NGR (GGR - bonuses - provider fees - payment costs)',
     'ggr': 'GGR (stakes - wins), legacy',
     'net_deposit': 'Net deposits (deposits - withdrawals)',
 }
 BASIS_SENTENCES = {
-    'ngr': ('net gaming revenue, worked out per player as deposits minus withdrawals, '
-            'minus bonuses they claimed, minus their net winnings from play (so a '
-            'player\'s net losses add to it)'),
+    'ngr': ('net gaming revenue: gaming revenue (stakes minus winnings) minus the bonus '
+            'money credited to the players, game provider fees and payment costs'),
     'ggr': 'gaming revenue (stakes minus wins{bonus})',
     'net_deposit': 'net deposits (deposits minus withdrawals)',
 }
@@ -88,13 +87,15 @@ EXTRA_DEFAULTS = {
     'settlement_days': None,
     'tier_locked': False,
     'website': None,
+    'transactions_export': None,
 }
 
 
 # Columns added to affiliate_extras after it first shipped. A database that has
 # the table but not these columns still reads every other setting correctly.
 # Oldest first: a database missing only the newest column keeps the older ones.
-LATE_EXTRA_COLUMNS = {'settlement_cycle': 'default', 'settlement_days': None}
+LATE_EXTRA_COLUMNS = {'settlement_cycle': 'default', 'settlement_days': None,
+                      'transactions_export': None}
 
 
 def _read_extras(build):
@@ -163,6 +164,18 @@ def save_extra(affiliate_id: int, **fields) -> AffiliateExtra:
     except DatabaseError as exc:
         logger.exception('affiliate_extras write failed')
         raise ValueError(SCHEMA_HINT) from exc
+
+
+def transactions_export_allowed(affiliate_id: int, settings: dict | None = None) -> bool:
+    """May the affiliate download their transaction report?
+
+    The affiliate's own setting when the admin made one, otherwise the
+    programme switch. Off unless an admin turns it on.
+    """
+    override = getattr(get_extra(affiliate_id), 'transactions_export', None)
+    if override is not None:
+        return bool(override)
+    return _bool(settings or get_program_settings(), 'portal_transactions_export_enabled')
 
 
 def revshare_basis_for(affiliate_id: int, extras: dict | None = None) -> str:
@@ -330,7 +343,6 @@ def _int(value, default: int, low: int, high: int) -> int:
 def portal_features(settings: dict | None = None) -> dict:
     settings = settings or get_program_settings()
     return {
-        'player_bets': _bool(settings, 'portal_player_bets_enabled'),
         'live_estimate': _bool(settings, 'portal_live_estimate_enabled'),
         'sub_affiliate_players': _bool(settings, 'portal_show_sub_affiliate_players'),
         'tier_ladder': _bool(settings, 'tier_ladder_public') or _bool(settings, 'tier_auto_enabled'),
@@ -414,8 +426,28 @@ def _chunks(values):
         yield values[i:i + CHUNK]
 
 
-def round_aggregates(user_ids, begin=None, finish=None) -> dict:
-    """Settled stake / win / round count per player (the engine's NGR source)."""
+def _attributed_since():
+    """When the row's player became their current affiliate's.
+
+    The floor for every money total the portal shows about a player: an
+    affiliate sees what a player did while the player was theirs, not what
+    they did before staff assigned them. For a tracking-link signup this is
+    the signup itself. ``affiliate_referrals.user_id`` is unique, so this is
+    one index lookup per row.
+    """
+    return Subquery(
+        AffiliateReferral.objects.filter(user_id=OuterRef('user_id'))
+        .annotate(since=Coalesce('attributed_at', 'created_at')).values('since')[:1]
+    )
+
+
+def round_aggregates(user_ids, begin=None, finish=None, *,
+                     since_attribution: bool = False) -> dict:
+    """Settled stake / win / round count per player (the engine's NGR source).
+
+    ``since_attribution`` drops rounds played before the player became their
+    affiliate's (see ``_attributed_since``).
+    """
     out = {}
     for chunk in _chunks(user_ids):
         qs = GameRound.objects.filter(
@@ -425,6 +457,8 @@ def round_aggregates(user_ids, begin=None, finish=None) -> dict:
             qs = qs.filter(created_at__gte=begin)
         if finish:
             qs = qs.filter(created_at__lt=finish)
+        if since_attribution:
+            qs = qs.alias(since=_attributed_since()).filter(created_at__gte=F('since'))
         for row in qs.values('user_id').annotate(
             stake=Sum('bet_amount'), win=Sum('win_amount'), rounds=Count('id'),
             last=Max('created_at'),
@@ -436,12 +470,15 @@ def round_aggregates(user_ids, begin=None, finish=None) -> dict:
     return out
 
 
-def txn_aggregates(user_ids, begin=None, finish=None) -> dict:
+def txn_aggregates(user_ids, begin=None, finish=None, *,
+                   since_attribution: bool = False) -> dict:
     """Completed deposits and withdrawals per player.
 
     ``updated_at`` stands in for the completion time: a deposit is confirmed
     and a withdrawal approved by flipping ``status`` to completed, which is what
-    stamps it.
+    stamps it. Manual wallet adjustments are ``adjustment`` / ``bonus_credit``
+    rows, so they never count here. ``since_attribution`` drops transactions
+    from before the player became their affiliate's.
     """
     out = {}
     for chunk in _chunks(user_ids):
@@ -453,6 +490,8 @@ def txn_aggregates(user_ids, begin=None, finish=None) -> dict:
             qs = qs.filter(updated_at__gte=begin)
         if finish:
             qs = qs.filter(updated_at__lt=finish)
+        if since_attribution:
+            qs = qs.alias(since=_attributed_since()).filter(updated_at__gte=F('since'))
         for row in qs.values('user_id', 'type').annotate(total=Sum('amount'), n=Count('id')):
             bucket = out.setdefault(row['user_id'], {
                 'deposits': ZERO, 'deposit_count': 0,
@@ -468,21 +507,25 @@ def txn_aggregates(user_ids, begin=None, finish=None) -> dict:
 
 
 def adjustment_credit_aggregates(user_ids, begin=None, finish=None) -> dict:
-    """Money the console added to each player's wallet by hand (Users > Adjust >
-    Add money).
+    """Bonus Money the console added to each player's wallet by hand (Users >
+    Adjust > Bonus Money > Add).
 
     The affiliate and manager screens show it as "Bonus", beside deposits. Only
-    credits count, so a deduction never appears there. Adjustments are stored
-    signed (see ``admin_services.wallet_adjustment``) and written already
-    completed, so ``created_at`` is when the money moved.
+    additions count, so a deduction never appears there, and a manual Real
+    Money addition is not a bonus. Adjustments are stored signed (see
+    ``admin_services.wallet_adjustment``) and written already completed, so
+    ``created_at`` is when the money moved.
 
-    For display only. The commission engine reads ``txn_aggregates``, which
-    leaves adjustments out, so commission is unaffected.
+    For display. Commission counts Bonus Money too, but as a cost: NGR deducts
+    all bonus money credited, signed, so a deduction lowers it (see
+    ``core.affiliate_ngr``).
     """
+    from core.wallet_adjustments import BONUS_MONEY, category_q
+
     out = {}
     for chunk in _chunks(user_ids):
         qs = Transaction.objects.filter(
-            user_id__in=chunk, type=Transaction.TxType.ADJUSTMENT,
+            category_q(BONUS_MONEY), user_id__in=chunk,
             status=Transaction.Status.COMPLETED, amount__gt=0,
         )
         if begin:
@@ -507,54 +550,21 @@ def bonus_aggregates(user_ids, begin=None, finish=None) -> dict:
     return out
 
 
-def claimed_bonus_aggregates(user_ids, begin=None, finish=None) -> dict:
-    """Bonus money that became the player's to keep, per player.
-
-    A bonus is "claimed" once its wagering is completed (status completed),
-    dated by when that happened. Pending, expired and forfeited bonuses never
-    turned into real money, so they are not a cost.
-    """
+def bonus_credit_aggregates(user_ids, begin=None, finish=None) -> dict:
+    """Bonus money credited to each player, signed: promotions when awarded,
+    manual Bonus Money additions less deductions. The bonus cost NGR deducts."""
     out = {}
     for chunk in _chunks(user_ids):
-        qs = UserBonus.objects.filter(
-            user_id__in=chunk, status=UserBonus.Status.COMPLETED,
-        ).annotate(claimed_at=Coalesce('completed_at', 'updated_at'))
+        qs = Transaction.objects.filter(
+            user_id__in=chunk, status=Transaction.Status.COMPLETED,
+            type=Transaction.TxType.BONUS_CREDIT,
+        )
         if begin:
-            qs = qs.filter(claimed_at__gte=begin)
+            qs = qs.filter(created_at__gte=begin)
         if finish:
-            qs = qs.filter(claimed_at__lt=finish)
+            qs = qs.filter(created_at__lt=finish)
         for row in qs.values('user_id').annotate(total=Sum('amount')):
             out[row['user_id']] = money(row['total'] or 0)
-    return out
-
-
-def ngr_components(user_ids, begin=None, finish=None) -> dict:
-    """Per player: the parts of NGR and NGR itself over [begin, finish).
-
-    NGR = deposits - withdrawals - claimed bonus - player net winnings, where
-    player net winnings = wins - stakes on settled rounds (negative when the
-    player lost, which then adds to NGR). ``ggr`` is the house view of the same
-    rounds (stakes - wins) and is returned for display.
-    """
-    user_ids = list(user_ids)
-    if not user_ids:
-        return {}
-    txns = txn_aggregates(user_ids, begin, finish)
-    rounds = round_aggregates(user_ids, begin, finish)
-    claimed = claimed_bonus_aggregates(user_ids, begin, finish)
-    out = {}
-    for uid in set(txns) | set(rounds) | set(claimed):
-        t = txns.get(uid) or {}
-        r = rounds.get(uid) or {}
-        deposits = t.get('deposits', ZERO)
-        withdrawals = t.get('withdrawals', ZERO)
-        bonus = claimed.get(uid, ZERO)
-        player_net = r.get('win', ZERO) - r.get('stake', ZERO)
-        out[uid] = {
-            'deposits': deposits, 'withdrawals': withdrawals, 'bonus': bonus,
-            'player_net': player_net, 'ggr': -player_net,
-            'ngr': deposits - withdrawals - bonus - player_net,
-        }
     return out
 
 
@@ -574,12 +584,6 @@ def settlement_cycle_start(day, cycle: str, days=None):
     return day
 
 
-def player_formula_ngr(user_id: int, start, end) -> Decimal:
-    """NGR for one player over one engine day (the 'ngr' basis)."""
-    row = ngr_components([user_id], start, end).get(user_id)
-    return row['ngr'] if row else ZERO
-
-
 def revshare_bases(user_ids, begin, finish, basis: str, *, deduct_bonus=False) -> dict:
     """Per-player revenue-share base for ``basis``, as the engine computes it."""
     user_ids = list(user_ids)
@@ -594,7 +598,10 @@ def revshare_bases(user_ids, begin, finish, basis: str, *, deduct_bonus=False) -
         return {uid: (rounds.get(uid, {}).get('stake', ZERO) - rounds.get(uid, {}).get('win', ZERO)
                       - bonuses.get(uid, ZERO))
                 for uid in set(rounds) | set(bonuses)}
-    return {uid: row['ngr'] for uid, row in ngr_components(user_ids, begin, finish).items()}
+    from core.affiliate_ngr import calculate
+
+    calc = calculate({uid: [(begin, finish)] for uid in user_ids}, get_program_settings())
+    return {uid: row['ngr'] for uid, row in calc['players'].items()}
 
 
 def player_net_deposit(user_id: int, start, end) -> Decimal:
@@ -652,6 +659,10 @@ def tier_status(affiliate: Affiliate, settings: dict | None = None) -> dict:
     }
 
 
+def _rate_text(rate) -> str:
+    return f'{float(rate or 0):g}%'
+
+
 def _deal_terms_text(deal: dict) -> list[str]:
     """Plain-language terms, generated from the same numbers the engine uses."""
     lines = []
@@ -661,16 +672,27 @@ def _deal_terms_text(deal: dict) -> list[str]:
             bonus=', minus bonuses' if deal['deduct_bonus_from_ngr'] else '')
         lines.append(
             f"You earn {deal['revshare_rate']:g}% of {sentence}, generated by your "
-            'referred players. Commission is calculated once a day for the previous day.'
+            'referred players over each commission period.'
         )
-        if deal['negative_carry_forward'] and deal.get('settlement_cycle') in (
-                'weekly', 'monthly', 'semi_monthly', 'custom'):
-            lines.append('Within a settlement cycle, a negative day is netted against later '
-                         'days of the same cycle. Each new cycle starts from zero — a negative '
-                         'result is never carried into the next cycle.')
+        if deal['basis'] == 'ngr':
+            costs = deal['ngr_costs']
+            lines.append(
+                f"Provider fees are {_rate_text(costs['provider_fee_default_rate'])} of "
+                'gaming revenue unless a game provider has its own rate, and are charged '
+                'only on a provider with positive gaming revenue in the period. Payment '
+                f"costs are {_rate_text(costs['payment_cost_deposit_rate'])} of deposits and "
+                f"{_rate_text(costs['payment_cost_withdrawal_rate'])} of withdrawals."
+            )
+        if deal.get('settlement_cycle') in ('weekly', 'monthly', 'semi_monthly', 'custom'):
+            period = 'Your commission period is your settlement cycle'
         else:
-            lines.append('Each settlement cycle starts from zero: a negative result is never '
-                         'carried forward into the next cycle.')
+            period = 'Your commission period is one day'
+        lines.append(
+            f'{period}. Revenue share is worked out on the whole period, updated after '
+            'each day, so a losing day is netted against the rest of the period. A period '
+            'whose net gaming revenue is zero or negative pays no revenue share, and the '
+            'next period starts from zero.'
+        )
     if ctype in ('cpa', 'hybrid'):
         floor = deal['cpa_min_first_deposit']
         text = f"You earn a one-off {inr(deal['cpa_amount'])} for each new depositing player"
@@ -701,6 +723,19 @@ def _deal_terms_text(deal: dict) -> list[str]:
         lines.append(f"Your sponsor receives {deal['override_rate']:g}% of your commission "
                      'as an override; it comes out of your share, not on top.')
     return lines
+
+
+def _ngr_costs(settings: dict) -> dict:
+    from core.affiliate_ngr import fee_rates
+
+    rates = fee_rates(settings)
+    return {
+        'provider_fee_default_rate': f(rates.provider_default),
+        'provider_fee_varies': any(rate != rates.provider_default
+                                   for rate in rates.by_provider.values()),
+        'payment_cost_deposit_rate': f(rates.deposit),
+        'payment_cost_withdrawal_rate': f(rates.withdrawal),
+    }
 
 
 def get_overview(affiliate: Affiliate) -> dict:
@@ -743,8 +778,10 @@ def get_overview(affiliate: Affiliate) -> dict:
         'payout_threshold': f(payout_threshold_for(affiliate, settings)),
         'payout_cycle': settings.get('payout_cycle'),
         'auto_approve_days': int(settings.get('auto_approve_days') or 0),
-        'negative_carry_forward': _bool(settings, 'negative_ngr_carry_forward'),
+        # A losing day always nets against the rest of its commission period.
+        'negative_carry_forward': True,
         'deduct_bonus_from_ngr': _bool(settings, 'deduct_bonus_from_ngr'),
+        'ngr_costs': _ngr_costs(settings),
         'cookie_window_days': int(settings.get('cookie_window_days') or 30),
         'settlement': 'daily',
         'currency': affiliate.currency or settings.get('currency') or 'INR',
@@ -804,12 +841,33 @@ def _scope_referrals(affiliate: Affiliate, settings: dict, source: str = 'direct
     return AffiliateReferral.objects.filter(affiliate_id__in=ids), owners
 
 
+def _period_ngr_so_far(affiliate_id: int, period_start, before_day) -> Decimal:
+    """NGR the last run recorded for the period, when the period began before
+    ``before_day``. Zero for a period that starts today, or without the
+    statements table."""
+    if period_start >= before_day:
+        return ZERO
+    from core.affiliate_models import AffiliateCommissionStatement
+
+    try:
+        row = AffiliateCommissionStatement.objects.filter(
+            affiliate_id=affiliate_id, period_start=period_start,
+        ).values_list('ngr', flat=True).first()
+    except DatabaseError:
+        return ZERO
+    return money(row or 0)
+
+
 def get_live(affiliate: Affiliate) -> dict:
     """What the affiliate has accrued since the last settled day.
 
-    An estimate by construction: rounds still settling, a later clawback or the
-    nightly run's carry-forward can all move the final figure.
+    An estimate by construction: rounds still settling or a later clawback can
+    move the final figure. Revenue share is paid on the whole commission
+    period, so the estimate is how this activity changes the period's
+    commission: rate x (max(0, NGR so far + new NGR) - max(0, NGR so far)).
     """
+    from core.affiliate_ngr import calculate, pct, period_bounds
+
     settings = get_program_settings()
     features = portal_features(settings)
     if not features['live_estimate']:
@@ -827,7 +885,7 @@ def get_live(affiliate: Affiliate) -> dict:
 
     rounds = round_aggregates(user_ids, begin, now)
     txns = txn_aggregates(user_ids, begin, now)
-    claimed = claimed_bonus_aggregates(user_ids, begin, now)
+    bonus = bonus_credit_aggregates(user_ids, begin, now)
     deduct = _bool(settings, 'deduct_bonus_from_ngr')
     basis = revshare_basis_for(affiliate.id)
 
@@ -835,33 +893,39 @@ def get_live(affiliate: Affiliate) -> dict:
     win = sum((r['win'] for r in rounds.values()), ZERO)
     deposits = sum((t['deposits'] for t in txns.values()), ZERO)
     withdrawals = sum((t['withdrawals'] for t in txns.values()), ZERO)
-    bonus_total = sum(claimed.values(), ZERO)
+    bonus_total = sum(bonus.values(), ZERO)
 
-    # Same per-player maths as the engine, over qualified players only.
-    bases = revshare_bases(eligible, begin, now, basis, deduct_bonus=deduct)
-    base_total = sum(bases.values(), ZERO)
+    # Same maths as the engine, over qualified players only.
     formula = None
     if basis == 'ngr':
-        parts = ngr_components(eligible, begin, now).values()
-        formula = {key: f(sum((p[key] for p in parts), ZERO))
-                   for key in ('deposits', 'withdrawals', 'bonus', 'player_net')}
+        totals = calculate({uid: [(begin, now)] for uid in eligible}, settings)['totals']
+        base_total = money(totals['ngr'])
+        formula = {
+            'ggr': f(totals['ggr']),
+            'bonus': f(totals['bonus']),
+            'provider_fees': f(totals['provider_fee']),
+            'payment_costs': f(totals['payment_cost']),
+        }
+    else:
+        bases = revshare_bases(eligible, begin, now, basis, deduct_bonus=deduct)
+        base_total = money(sum(bases.values(), ZERO))
 
-    # A carried loss only counts inside the settlement cycle it came from;
-    # every new cycle starts from zero, exactly as the engine applies it.
+    # This activity lands in the affiliate's current commission period, whose
+    # earlier days the last run already worked out.
     extra_row = get_extra(affiliate.id)
     cycle = settlement_cycle_for(affiliate.id, {affiliate.id: extra_row})
     cycle_days = settlement_days_for(affiliate.id, {affiliate.id: extra_row})
-    carry = money(affiliate.ngr_carry_forward)
-    settled_through = wm['settled_through']
-    if (not _bool(settings, 'negative_ngr_carry_forward') or not settled_through
-            or settlement_cycle_start(timezone.datetime.fromisoformat(settled_through).date(),
-                                      cycle, cycle_days)
-            != settlement_cycle_start(timezone.localtime(begin).date(), cycle, cycle_days)):
-        carry = ZERO
-    effective = base_total - carry
+    begin_day = timezone.localtime(begin).date()
+    period_start, period_end = period_bounds(begin_day, cycle, cycle_days)
+    earlier = _period_ngr_so_far(affiliate.id, period_start, begin_day)
+
     revshare_on = affiliate.commission_type != Affiliate.CommissionType.CPA
     rate = commission_rate_for(affiliate, settings) if revshare_on else ZERO
-    est_revshare = money(max(effective, ZERO) * rate / 100) if revshare_on else ZERO
+
+    def share(ngr):
+        return pct(ngr, rate) if ngr > ZERO else ZERO
+
+    est_revshare = (share(earlier + base_total) - share(earlier)) if revshare_on else ZERO
 
     cpa_cycle = AffiliateCommissionLedger.objects.filter(
         affiliate_id=affiliate.id, entry_type=AffiliateCommissionLedger.EntryType.CPA,
@@ -870,15 +934,6 @@ def get_live(affiliate: Affiliate) -> dict:
                           AffiliateCommissionLedger.Status.REJECTED]
               ).aggregate(total=Sum('amount'))['total'] or ZERO
 
-    recent = []
-    if features['player_bets'] and user_ids:
-        recent = _serialize_rounds(
-            GameRound.objects.filter(user_id__in=user_ids)
-            .select_related('game', 'game__provider').order_by('-created_at')[:10],
-            affiliate, settings, basis, owners={affiliate.id: affiliate},
-            user_owner={r.user_id: affiliate.id for r in referrals},
-        )
-
     return {
         'enabled': True,
         'cycle': {
@@ -886,6 +941,12 @@ def get_live(affiliate: Affiliate) -> dict:
             'last_settled_at': wm['last_settled_at'],
             'settled_through': wm['settled_through'],
             'settlement': 'daily',
+        },
+        'period': {
+            'start': period_start.isoformat(),
+            'end': period_end.isoformat(),
+            'cycle': cycle,
+            'single_day': period_start == period_end,
         },
         'basis': basis,
         'basis_label': BASIS_LABELS[basis],
@@ -903,202 +964,23 @@ def get_live(affiliate: Affiliate) -> dict:
             'player_wins': f(win),
             'ggr': f(stake - win),
             'bonus': f(bonus_total),
-            # NGR as the programme defines it, across all referred players.
-            'ngr': f(deposits - withdrawals - bonus_total - (win - stake)),
             'rounds': sum(r['rounds'] for r in rounds.values()),
             'active_players': sum(1 for r in rounds.values() if r['rounds']),
             'eligible_players': len(eligible),
         },
         'estimate': {
             'base': f(base_total),
-            'carry_forward': f(carry),
+            # NGR of the period's earlier days, as the last run worked it out.
+            'period_ngr_before': f(earlier),
+            'period_ngr': f(earlier + base_total),
+            # Kept for older clients: an earlier loss in the period nets first.
+            'carry_forward': f(max(-earlier, ZERO)),
             'revshare': f(est_revshare),
             'cpa': f(cpa_cycle),
             'total': f(est_revshare + money(cpa_cycle)),
         },
-        'recent_rounds': recent,
         'refresh_seconds': features['refresh_seconds'],
     }
-
-
-# ---------------------------------------------------------------------------
-# Player bets & activity
-# ---------------------------------------------------------------------------
-
-PERIODS = ('fresh', 'today', 'yesterday', '7d', '30d', 'month', 'all')
-
-
-def _period_bounds(period: str):
-    now = timezone.now()
-    today = timezone.localtime(now).date()
-    if period == 'fresh':
-        return settlement_watermark()['start'], None
-    if period == 'today':
-        return _day_start(today), None
-    if period == 'yesterday':
-        return _day_start(today - timedelta(days=1)), _day_start(today)
-    if period == '7d':
-        return _day_start(today - timedelta(days=6)), None
-    if period == '30d':
-        return _day_start(today - timedelta(days=29)), None
-    if period == 'month':
-        return _day_start(today.replace(day=1)), None
-    return None, None
-
-
-def _outcome(round_row) -> str:
-    if round_row.settle_status == GameRound.SettleStatus.PENDING:
-        return 'pending'
-    if round_row.win_amount > round_row.bet_amount:
-        return 'player'
-    if round_row.win_amount < round_row.bet_amount:
-        return 'house'
-    return 'push'
-
-
-def _serialize_rounds(rows, affiliate, settings, basis, *, owners, user_owner) -> list:
-    rows = list(rows)
-    usernames = dict(
-        User.objects.filter(id__in={r.user_id for r in rows}).values_list('id', 'username')
-    ) if rows else {}
-    revshare_on = (affiliate.commission_type != Affiliate.CommissionType.CPA
-                   and basis == 'ggr')
-    rate = commission_rate_for(affiliate, settings) if revshare_on else ZERO
-    out = []
-    for r in rows:
-        margin = money(r.bet_amount) - money(r.win_amount)
-        outcome = _outcome(r)
-        owner_id = user_owner.get(r.user_id)
-        owner = owners.get(owner_id)
-        est = None
-        if revshare_on and owner_id == affiliate.id and outcome != 'pending':
-            est = f(money(max(margin, ZERO) * rate / 100))
-        game = getattr(r, 'game', None)
-        provider = getattr(game, 'provider', None) if game else None
-        out.append({
-            'id': r.id,
-            'round_ref': r.game_round or r.serial_number,
-            'user_id': r.user_id,
-            'username': usernames.get(r.user_id) or f'P-{r.user_id:05d}',
-            'source': ('direct' if owner_id == affiliate.id else 'sub'),
-            'source_name': owner.name if owner and owner_id != affiliate.id else None,
-            'game': r.game_name or (game.name if game else None) or r.game_uid,
-            'provider': provider.name if provider else None,
-            'bet': f(r.bet_amount),
-            'win': f(r.win_amount),
-            # A stake still awaiting its result has no margin yet.
-            'margin': None if outcome == 'pending' else f(margin),
-            'outcome': outcome,
-            'est_share': est,
-            'created_at': _iso(r.created_at),
-        })
-    return out
-
-
-def _bets_queryset(affiliate, settings, *, player=None, period='all', outcome='all',
-                   q=None, source='direct'):
-    referrals_qs, owners = _scope_referrals(affiliate, settings, source)
-    pairs = list(referrals_qs.values_list('user_id', 'affiliate_id'))
-    user_owner = dict(pairs)
-    user_ids = list(user_owner)
-    if player:
-        try:
-            player_id = int(player)
-        except (TypeError, ValueError):
-            player_id = None
-        user_ids = [player_id] if player_id in user_owner else []
-
-    qs = GameRound.objects.filter(user_id__in=user_ids) if user_ids else GameRound.objects.none()
-    begin, finish = _period_bounds(period if period in PERIODS else 'all')
-    if begin:
-        qs = qs.filter(created_at__gte=begin)
-    if finish:
-        qs = qs.filter(created_at__lt=finish)
-    settled = GameRound.SettleStatus.SETTLED
-    if outcome == 'player':
-        qs = qs.filter(settle_status=settled, win_amount__gt=F('bet_amount'))
-    elif outcome == 'house':
-        qs = qs.filter(settle_status=settled, win_amount__lt=F('bet_amount'))
-    elif outcome == 'pending':
-        qs = qs.filter(settle_status=GameRound.SettleStatus.PENDING)
-    if q:
-        term = str(q).strip()
-        matched = list(User.objects.filter(
-            id__in=list(user_owner), username__icontains=term,
-        ).values_list('id', flat=True)[:500])
-        qs = qs.filter(Q(game_name__icontains=term) | Q(serial_number__icontains=term)
-                       | Q(game_round__icontains=term) | Q(user_id__in=matched))
-    return qs, owners, user_owner
-
-
-def list_player_bets(affiliate: Affiliate, *, player=None, period='all', outcome='all',
-                     q=None, source='direct', limit=25, offset=0) -> dict:
-    settings = get_program_settings()
-    if not portal_features(settings)['player_bets']:
-        return {'enabled': False, 'records': [], 'total': 0}
-
-    limit = _int(limit, 25, 1, 200)
-    offset = max(int(offset or 0), 0)
-    qs, owners, user_owner = _bets_queryset(
-        affiliate, settings, player=player, period=period, outcome=outcome, q=q, source=source,
-    )
-    basis = revshare_basis_for(affiliate.id)
-    agg = qs.filter(settle_status=GameRound.SettleStatus.SETTLED).aggregate(
-        stake=Sum('bet_amount'), win=Sum('win_amount'), n=Count('id'),
-        players=Count('user_id', distinct=True),
-    )
-    stake, win = money(agg['stake'] or 0), money(agg['win'] or 0)
-    ggr = stake - win
-    revshare_on = affiliate.commission_type != Affiliate.CommissionType.CPA and basis == 'ggr'
-    rate = commission_rate_for(affiliate, settings) if revshare_on else ZERO
-
-    total = qs.count()
-    rows = qs.select_related('game', 'game__provider').order_by('-created_at', '-id')[
-        offset:offset + limit]
-
-    players = list(
-        User.objects.filter(id__in=list(user_owner)).order_by('username')
-        .values('id', 'username')[:1000]
-    )
-    return {
-        'enabled': True,
-        'records': _serialize_rounds(rows, affiliate, settings, basis,
-                                     owners=owners, user_owner=user_owner),
-        'total': total,
-        'limit': limit,
-        'offset': offset,
-        'summary': {
-            'turnover': f(stake),
-            'player_wins': f(win),
-            'ggr': f(ggr),
-            'rounds': agg['n'] or 0,
-            'players': agg['players'] or 0,
-            'rate': f(rate),
-            'basis': basis,
-            # Shown only when rounds actually drive this affiliate's commission.
-            'estimated_revshare': f(money(max(ggr, ZERO) * rate / 100)) if revshare_on else None,
-        },
-        'players': [{'user_id': p['id'], 'username': p['username']} for p in players],
-        'cycle': {'started_at': _iso(settlement_watermark()['start'])},
-        'sub_players_allowed': _bool(settings, 'portal_show_sub_affiliate_players'),
-    }
-
-
-def player_bets_csv_rows(affiliate: Affiliate, **filters):
-    settings = get_program_settings()
-    yield ['Round', 'Player', 'Source', 'Game', 'Provider', 'Bet', 'Payout',
-           'House margin', 'Outcome', 'Time']
-    if not portal_features(settings)['player_bets']:
-        return
-    qs, owners, user_owner = _bets_queryset(affiliate, settings, **filters)
-    basis = revshare_basis_for(affiliate.id)
-    rows = qs.select_related('game', 'game__provider').order_by('-created_at', '-id')[:50000]
-    for row in _serialize_rounds(rows, affiliate, settings, basis,
-                                 owners=owners, user_owner=user_owner):
-        yield [row['round_ref'], row['username'], row['source_name'] or 'Direct',
-               row['game'] or '', row['provider'] or '', row['bet'], row['win'],
-               '' if row['margin'] is None else row['margin'], row['outcome'],
-               row['created_at']]
 
 
 # ---------------------------------------------------------------------------
@@ -1224,18 +1106,20 @@ def _lifecycle(referral, last_bet, qual_status, now) -> str:
 
 
 def _signup_window(qs, date_from=None, date_to=None):
-    """Limit referrals to players who signed up inside the portal's date range.
+    """Limit referrals to players new to the affiliate inside the portal's
+    date range: registered in it, or assigned to the affiliate in it.
 
-    Only applied when the caller sends a range, so API partners hitting the
-    endpoint without one still get every player. ``attributed_at`` is the
-    signup stamp; older rows without it fall back to ``created_at``, matching
-    what ``serialize_referral`` shows as ``signed_up_at``.
+    A player staff assign today registered long ago; they still belong under
+    today, and their row shows both dates. Only applied when the caller sends
+    a range, so API partners hitting the endpoint without one still get every
+    player. Older rows without ``attributed_at`` fall back to ``created_at``.
     """
     if not date_from and not date_to:
         return qs
     begin, finish = _dt_range(*_range_bounds(date_from, date_to))
     return qs.filter(
-        Q(attributed_at__gte=begin, attributed_at__lt=finish)
+        signed_up_between(begin, finish)
+        | Q(attributed_at__gte=begin, attributed_at__lt=finish)
         | Q(attributed_at__isnull=True, created_at__gte=begin, created_at__lt=finish)
     )
 
@@ -1249,11 +1133,10 @@ def _referral_filters(affiliate, settings, *, status=None, stage=None, source='d
     if stage and stage in STAGES and stage != 'all':
         qs = _apply_stage(qs, stage, affiliate, settings, now or timezone.now())
     if q:
+        # Username only: the portal shows no names or ids, so it must not be
+        # able to look players up by them either.
         term = str(q).strip()
-        matched = User.objects.filter(Q(username__icontains=term) | Q(full_name__icontains=term))
-        digits = ''.join(ch for ch in term if ch.isdigit())
-        if digits:
-            matched = matched | User.objects.filter(id=int(digits))
+        matched = User.objects.filter(username__icontains=term)
         sub_match = [aid for aid, a in owners.items()
                      if aid != affiliate.id and (term.lower() in (a.name or '').lower()
                                                  or term.lower() in (a.code or '').lower())]
@@ -1261,13 +1144,52 @@ def _referral_filters(affiliate, settings, *, status=None, stage=None, source='d
     return qs, owners
 
 
+def _player_identities(user_ids) -> dict:
+    """Username and registration time: all the portal says about who a player is."""
+    user_ids = list(user_ids)
+    if not user_ids:
+        return {}
+    return {
+        row['id']: row
+        for row in User.objects.filter(id__in=user_ids).values('id', 'username', 'created_at')
+    }
+
+
+def portal_player(referral, identity, *, link_names) -> dict:
+    """A referred player as their affiliate may see them.
+
+    Username and signup date identify the player; nothing else does. No name,
+    user id, country, contact, wallet balance, bonus or manual adjustment, or
+    payment detail: an affiliate tracks performance, not the account.
+    ``serialize_referral`` stays the console's fuller view of the same row.
+    """
+    identity = identity or {}
+    attributed = referral.attributed_at or referral.created_at
+    return {
+        'id': referral.id,
+        'username': identity.get('username') or f'Player #{referral.id}',
+        # Registration on the site; ``attributed_at`` is when the player
+        # became this affiliate's (later, when staff assigned them).
+        'signed_up_at': _iso(identity.get('created_at') or attributed),
+        'attributed_at': _iso(attributed),
+        'ftd_at': _iso(referral.first_deposit_at),
+        'status': referral.status,
+        'source_link_name': link_names.get(referral.link_id),
+    }
+
+
 def _enrich(rows, affiliate, owners, settings, *, begin, now) -> list:
-    _attach_player_identity(rows)
+    """Portal rows for a page of referrals.
+
+    Money totals count from when each player became their affiliate's, or
+    from ``begin`` (the current cycle) when that is later. Deposits and
+    withdrawals are completed ones only, so manual adjustments never appear.
+    """
     user_ids = [r.user_id for r in rows]
-    rounds = round_aggregates(user_ids, begin, None)
+    identities = _player_identities(user_ids)
+    rounds = round_aggregates(user_ids, begin, None, since_attribution=True)
     last_bets = round_aggregates(user_ids, now - timedelta(days=7), None) if begin else rounds
-    txns = txn_aggregates(user_ids, begin, None)
-    bonus = adjustment_credit_aggregates(user_ids, begin, None)
+    txns = txn_aggregates(user_ids, begin, None, since_attribution=True)
     ledger = {}
     direct_ids = [r.id for r in rows if r.affiliate_id == affiliate.id]
     if direct_ids:
@@ -1289,10 +1211,9 @@ def _enrich(rows, affiliate, owners, settings, *, begin, now) -> list:
     out = []
     for r in rows:
         owner = owners.get(r.affiliate_id, affiliate)
-        payload = serialize_referral(r, link_names=link_names)
-        rd = rounds.get(r.user_id) or {'stake': ZERO, 'win': ZERO, 'rounds': 0, 'last': None}
-        tx = txns.get(r.user_id) or {'deposits': ZERO, 'deposit_count': 0,
-                                     'withdrawals': ZERO, 'withdrawal_count': 0}
+        payload = portal_player(r, identities.get(r.user_id), link_names=link_names)
+        rd = rounds.get(r.user_id) or {'stake': ZERO, 'win': ZERO, 'last': None}
+        tx = txns.get(r.user_id) or {'deposits': ZERO, 'withdrawals': ZERO}
         qual = qualification_progress(r, owner, settings, now)
         last_bet = (last_bets.get(r.user_id) or {}).get('last') or rd.get('last')
         led = ledger.get(r.id)
@@ -1303,20 +1224,19 @@ def _enrich(rows, affiliate, owners, settings, *, begin, now) -> list:
                 'affiliate_name': None if is_direct else owner.name,
                 'affiliate_code': None if is_direct else owner.code,
             },
-            'money': {
-                'deposits': f(tx['deposits']), 'deposit_count': tx['deposit_count'],
-                'bonus': f(bonus.get(r.user_id, ZERO)),
+            'totals': {
+                'deposits': f(tx['deposits']),
                 'withdrawals': f(tx['withdrawals']),
-                'withdrawal_count': tx['withdrawal_count'],
-                'net_deposit': f(tx['deposits'] - tx['withdrawals']),
-                'turnover': f(rd['stake']), 'player_wins': f(rd['win']),
-                'ggr': f(rd['stake'] - rd['win']), 'rounds': rd['rounds'],
+                'stakes': f(rd['stake']),
+                'wins': f(rd['win']),
             },
+            # The affiliate's own commission. A sub-affiliate's player earns
+            # the sub-affiliate commission, which the parent does not see.
+            'lifetime_commission': f(r.lifetime_commission) if is_direct else None,
             'earned': f(led['earned']) if (is_direct and led) else (0.0 if is_direct else None),
             'pending': f(led['pending']) if (is_direct and led) else (0.0 if is_direct else None),
             'qualification': qual,
             'lifecycle': _lifecycle(r, last_bet, qual['status'], now),
-            'last_bet_at': _iso(last_bet),
         })
         out.append(payload)
     return out
@@ -1344,13 +1264,12 @@ def get_referrals_overview(affiliate: Affiliate, *, status=None, stage=None,
     scope_qs, _ = _scope_referrals(affiliate, settings, source)
     scope_qs = _signup_window(scope_qs, date_from, date_to)
     scope_users = list(scope_qs.values_list('user_id', flat=True))
-    rounds = round_aggregates(scope_users, begin, None)
-    txns = txn_aggregates(scope_users, begin, None)
+    rounds = round_aggregates(scope_users, begin, None, since_attribution=True)
+    txns = txn_aggregates(scope_users, begin, None, since_attribution=True)
     stake = sum((r['stake'] for r in rounds.values()), ZERO)
     win = sum((r['win'] for r in rounds.values()), ZERO)
     deposits = sum((t['deposits'] for t in txns.values()), ZERO)
     withdrawals = sum((t['withdrawals'] for t in txns.values()), ZERO)
-    bonus = sum(adjustment_credit_aggregates(scope_users, begin, None).values(), ZERO)
 
     if cycle == 'current':
         live = get_live(affiliate) if portal_features(settings)['live_estimate'] else {}
@@ -1359,7 +1278,10 @@ def get_referrals_overview(affiliate: Affiliate, *, status=None, stage=None,
     else:
         # Same definition the original /referrals summary card used, so the
         # card keeps its meaning: commission attributed to these players.
-        commission = f(scope_qs.aggregate(total=Sum('lifetime_commission'))['total'] or 0)
+        # Direct players only: a sub-affiliate's player earned the
+        # sub-affiliate's commission, which stays hidden from the parent.
+        commission = f(scope_qs.filter(affiliate_id=affiliate.id)
+                       .aggregate(total=Sum('lifetime_commission'))['total'] or 0)
         commission_label = 'Lifetime commission from these players'
 
     stage_counts = {}
@@ -1386,11 +1308,9 @@ def get_referrals_overview(affiliate: Affiliate, *, status=None, stage=None,
         'summary': {
             'players': len(scope_users),
             'deposits': f(deposits),
-            'bonus': f(bonus),
             'withdrawals': f(withdrawals),
-            'turnover': f(stake),
-            'player_wins': f(win),
-            'ggr': f(stake - win),
+            'stakes': f(stake),
+            'wins': f(win),
             'commission': commission,
             'commission_label': commission_label,
             'stage_counts': stage_counts,
@@ -1413,25 +1333,188 @@ def referrals_csv_rows(affiliate: Affiliate, **filters):
     cycle = filters.pop('cycle', 'all')
     begin = settlement_watermark()['start'] if cycle == 'current' else None
     qs, owners = _referral_filters(affiliate, settings, now=now, **filters)
-    yield ['Player', 'Username', 'Source', 'Signed up', 'First deposit', 'Deposits',
-           'Bonus', 'Withdrawals', 'Turnover', 'Player wins', 'GGR', 'Earned', 'Pending',
+    # The same restricted view as the page: username, dates, the player's
+    # money totals while the affiliate's, and the affiliate's own figures.
+    yield ['Username', 'Signed up', 'Your player since', 'Source', 'First deposit',
+           'Deposits', 'Withdrawals', 'Stakes', 'Winnings', 'Earned', 'Pending',
            'Qualification', 'Progress %', 'Deposits needed', 'Days left', 'Lifecycle']
     rows = list(qs.order_by('-attributed_at', '-id')[:20000])
     for start in range(0, len(rows), 500):
         for r in _enrich(rows[start:start + 500], affiliate, owners, settings,
                          begin=begin, now=now):
             q = r['qualification']
+            totals = r['totals']
             yield [
-                r['full_name'] or r['player_ref'], r['username'],
-                r['source']['affiliate_name'] or 'Direct', r['signed_up_at'] or '',
-                r['ftd_at'] or '', r['money']['deposits'], r['money']['bonus'],
-                r['money']['withdrawals'],
-                r['money']['turnover'], r['money']['player_wins'], r['money']['ggr'],
+                r['username'], r['signed_up_at'] or '', r['attributed_at'] or '',
+                r['source']['affiliate_name'] or 'Direct', r['ftd_at'] or '',
+                totals['deposits'], totals['withdrawals'], totals['stakes'], totals['wins'],
                 '' if r['earned'] is None else r['earned'],
                 '' if r['pending'] is None else r['pending'],
                 q['status'], q['progress_pct'], q['remaining_amount'],
                 '' if q['days_left'] is None else q['days_left'], r['lifecycle'],
             ]
+
+
+def list_referrals(affiliate: Affiliate, *, status=None, q=None, date_from=None,
+                   date_to=None, limit=50, offset=0) -> dict:
+    """``/affiliate/referrals``: the affiliate's own players, newest first.
+
+    The original list, kept for API partners. Rows are the same restricted
+    rows the portal's overview returns.
+    """
+    settings = get_program_settings()
+    now = timezone.now()
+    limit = _int(limit, 50, 1, 200)
+    offset = max(int(offset or 0), 0)
+    qs, owners = _referral_filters(affiliate, settings, status=status, q=q, now=now,
+                                   date_from=date_from, date_to=date_to)
+    total = qs.count()
+    rows = list(qs.order_by('-attributed_at', '-id')[offset:offset + limit])
+
+    all_qs = AffiliateReferral.objects.filter(affiliate_id=affiliate.id)
+    by_status = dict(all_qs.values('status').annotate(n=Count('id')).values_list('status', 'n'))
+    counts = {'all': sum(by_status.values())}
+    counts.update({key: by_status.get(key, 0) for key in ('active', 'dormant', 'blocked')})
+    ftd_count = all_qs.filter(first_deposit_at__isnull=False).count()
+    commission = all_qs.aggregate(total=Sum('lifetime_commission'))['total'] or 0
+    txns = txn_aggregates(list(all_qs.values_list('user_id', flat=True)),
+                          since_attribution=True)
+    return {
+        'records': _enrich(rows, affiliate, owners, settings, begin=None, now=now),
+        'total': total,
+        'limit': limit,
+        'offset': offset,
+        'summary': {
+            'counts': counts,
+            'total_players': counts['all'],
+            'ftd_count': ftd_count,
+            'ftd_rate': round(ftd_count / counts['all'] * 100, 1) if counts['all'] else 0,
+            'total_commission': f(commission),
+            'total_deposits': f(sum((t['deposits'] for t in txns.values()), ZERO)),
+        },
+    }
+
+
+def _local_day(moment):
+    return timezone.localtime(moment).date() if moment else None
+
+
+def referral_detail(affiliate: Affiliate, referral_id: int) -> dict:
+    """One of the affiliate's own players: their list row, six months of
+    deposits and a short timeline, under the same restrictions as the list."""
+    referral = AffiliateReferral.objects.filter(
+        id=referral_id, affiliate_id=affiliate.id
+    ).first()
+    if not referral:
+        raise ValueError('Referral not found')
+    settings = get_program_settings()
+    now = timezone.now()
+    owners = {affiliate.id: affiliate}
+    player = _enrich([referral], affiliate, owners, settings, begin=None, now=now)[0]
+
+    # Completed deposits per calendar month, counted from when the player
+    # became the affiliate's. Labels come from the server, which knows what
+    # the last six months were.
+    this_month = timezone.localdate().replace(day=1)
+    months = []
+    for back in range(5, -1, -1):
+        year, month = this_month.year, this_month.month - back
+        while month <= 0:
+            month += 12
+            year -= 1
+        months.append(date(year, month, 1))
+    attributed = referral.attributed_at or referral.created_at
+    since = max(_day_start(months[0]), attributed) if attributed else _day_start(months[0])
+    by_month = dict.fromkeys(months, ZERO)
+    for moment, amount in Transaction.objects.filter(
+        user_id=referral.user_id, type=Transaction.TxType.DEPOSIT,
+        status=Transaction.Status.COMPLETED, updated_at__gte=since,
+    ).values_list('updated_at', 'amount'):
+        key = _local_day(moment).replace(day=1)
+        if key in by_month:
+            by_month[key] += money(amount)
+
+    entries = list(AffiliateCommissionLedger.objects.filter(
+        affiliate_id=affiliate.id, referral_id=referral.id
+    ).order_by('-period_start', '-id')[:20])
+
+    registered = (_player_identities([referral.user_id]).get(referral.user_id) or {}).get(
+        'created_at')
+    activity = []
+    if registered:
+        activity.append({'type': 'signup', 'text': 'Signed up', 'at': _iso(registered)})
+    if attributed and _local_day(attributed) != _local_day(registered):
+        activity.append({'type': 'assigned', 'text': 'Became your player',
+                         'at': _iso(attributed)})
+    # A first deposit from before the player was the affiliate's is not theirs.
+    if referral.first_deposit_at and (not attributed or referral.first_deposit_at >= attributed):
+        activity.append({'type': 'deposit', 'text': 'Made a first deposit',
+                         'at': _iso(referral.first_deposit_at)})
+    for entry in entries[:5]:
+        activity.append({
+            'type': 'commission',
+            'text': f'{entry.get_entry_type_display()} of {inr(entry.amount)}',
+            'at': _iso(entry.created_at),
+        })
+    activity.sort(key=lambda e: e['at'] or '', reverse=True)
+
+    return {
+        'referral': player,
+        'monthly_deposits': {
+            'labels': [m.strftime('%b') for m in months],
+            'values': [f(by_month[m]) for m in months],
+        },
+        'activity': activity,
+        'ledger': [serialize_ledger_entry(e) for e in entries],
+    }
+
+
+def get_player_stats(affiliate: Affiliate) -> dict:
+    """The dashboard's player figures, from the affiliate's own players only.
+
+    Overall: every player attributed to the affiliate, and how many of them
+    have made a first deposit. Today (the platform's day): players who
+    registered today, and the completed deposits and withdrawals made today
+    by players while they were the affiliate's. A sub-affiliate's players are
+    the sub-affiliate's and do not count.
+    """
+    today = timezone.localdate()
+    begin, finish = _day_start(today), _day_start(today + timedelta(days=1))
+    players = AffiliateReferral.objects.filter(affiliate_id=affiliate.id)
+    counts = players.aggregate(
+        total=Count('id'),
+        ftds=Count('id', filter=Q(first_deposit_at__isnull=False)),
+        signups=Count('id', filter=signed_up_between(begin, finish)),
+    )
+    deposits = {'total': ZERO, 'n': 0}
+    withdrawals = {'total': ZERO, 'n': 0}
+    for row in (
+        Transaction.objects.filter(
+            user_id__in=players.values('user_id'),
+            status=Transaction.Status.COMPLETED,
+            type__in=[Transaction.TxType.DEPOSIT, Transaction.TxType.WITHDRAWAL],
+            updated_at__gte=begin, updated_at__lt=finish,
+        )
+        .alias(since=_attributed_since()).filter(updated_at__gte=F('since'))
+        .values('type').annotate(total=Sum('amount'), n=Count('id'))
+    ):
+        bucket = deposits if row['type'] == Transaction.TxType.DEPOSIT else withdrawals
+        bucket['total'] = money(row['total'] or 0)
+        bucket['n'] = row['n'] or 0
+    return {
+        'date': today.isoformat(),
+        'overall': {
+            'players': counts['total'] or 0,
+            'ftds': counts['ftds'] or 0,
+        },
+        'today': {
+            'signups': counts['signups'] or 0,
+            'deposits': f(deposits['total']),
+            'deposit_count': deposits['n'],
+            'withdrawals': f(withdrawals['total']),
+            'withdrawal_count': withdrawals['n'],
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1473,7 +1556,7 @@ def get_report_insights(affiliate: Affiliate, *, breakdown='link', date_from=Non
                 affiliate_id=affiliate.id, created_at__gte=d_begin, created_at__lt=d_finish,
             ).count()
             refs = AffiliateReferral.objects.filter(affiliate_id=affiliate.id)
-            signups = refs.filter(attributed_at__gte=d_begin, attributed_at__lt=d_finish).count()
+            signups = refs.filter(signed_up_between(d_begin, d_finish)).count()
             ftds = refs.filter(first_deposit_at__gte=d_begin,
                                first_deposit_at__lt=d_finish).count()
             rounds = round_aggregates(user_ids, d_begin, d_finish)

@@ -1,5 +1,5 @@
 -- =============================================================================
--- Demo database for velplay360: schema + demo marker. No data.
+-- Demo database for velplay365: schema + demo marker. No data.
 --
 -- Generated from api/database/init.sql the same way `python manage.py demo_db
 -- setup` builds it (core/demo_environment.py):
@@ -30,8 +30,8 @@
 -- =============================================================================
 
 SET NAMES utf8mb4;
-CREATE DATABASE IF NOT EXISTS `velplay360_demo` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-USE `velplay360_demo`;
+CREATE DATABASE IF NOT EXISTS `velplay365_demo` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+USE `velplay365_demo`;
 
 SET @OLD_TIME_ZONE = @@SESSION.time_zone;
 SET time_zone = '+05:30';
@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS `banners` (
   `title` varchar(150) DEFAULT NULL,
   `image_url` varchar(500) NOT NULL,
   `link_url` varchar(500) DEFAULT NULL,
+  `layout` varchar(20) NOT NULL DEFAULT 'poster',
+  `description` text,
+  `button_text` varchar(60) DEFAULT NULL,
   `sort_order` int NOT NULL DEFAULT '0',
   `status` enum('draft','active') DEFAULT 'draft',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
@@ -479,6 +482,9 @@ CREATE TABLE IF NOT EXISTS `promotion_posters` (
   `title` varchar(150) DEFAULT NULL,
   `image_url` varchar(500) NOT NULL,
   `link_url` varchar(500) DEFAULT NULL,
+  `layout` varchar(20) NOT NULL DEFAULT 'poster',
+  `description` text,
+  `button_text` varchar(60) DEFAULT NULL,
   `sort_order` int NOT NULL DEFAULT '0',
   `status` enum('draft','active') DEFAULT 'draft',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
@@ -672,6 +678,6 @@ SET time_zone = @OLD_TIME_ZONE;
 --
 -- and grant it the demo database once per host listed:
 --
--- GRANT ALL PRIVILEGES ON `velplay360_demo`.* TO 'APP_USER'@'<host>';
+-- GRANT ALL PRIVILEGES ON `velplay365_demo`.* TO 'APP_USER'@'<host>';
 -- FLUSH PRIVILEGES;
 -- -----------------------------------------------------------------------------

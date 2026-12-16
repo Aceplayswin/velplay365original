@@ -10,17 +10,21 @@ import {
   Button,
   Modal,
   Field,
-  Input,
   Toggle,
-  ImageUploadField,
   toast,
   useAdminData,
 } from '@/components/admin/AdminShell';
+import {
+  CardFormFields,
+  cardFieldsFromRow,
+  emptyCardFields,
+  isSplit,
+  layoutColumn,
+  validateCardFields,
+} from '@/components/admin/SplitLayoutFields';
 
 const emptyPoster = {
-  title: '',
-  image_url: '',
-  link_url: '',
+  ...emptyCardFields,
   sort_order: 0,
   status: 'active',
 };
@@ -42,8 +46,9 @@ export default function AdminPromotionsPage() {
 
   const save = async (e) => {
     e.preventDefault();
-    if (!form.image_url) {
-      toast.error('A promotion image is required');
+    const problem = validateCardFields(form, 'promotion');
+    if (problem) {
+      toast.error(problem);
       return;
     }
     setBusy(true);
@@ -162,10 +167,16 @@ export default function AdminPromotionsPage() {
               <ImageIcon className="h-4 w-4 text-slate-600" />
             )}
           </span>
-          <p className="font-medium text-white">{r.title || <span className="text-slate-500">Untitled</span>}</p>
+          <div className="min-w-0">
+            <p className="font-medium text-white">{r.title || <span className="text-slate-500">Untitled</span>}</p>
+            {isSplit(r.layout) && r.description && (
+              <p className="max-w-[260px] truncate text-xs text-slate-500">{r.description}</p>
+            )}
+          </div>
         </div>
       ),
     },
+    layoutColumn,
     {
       key: 'link_url',
       label: 'Links to',
@@ -205,9 +216,7 @@ export default function AdminPromotionsPage() {
             icon={Pencil}
             onClick={() => {
               setForm({
-                title: r.title || '',
-                image_url: r.image_url || '',
-                link_url: r.link_url || '',
+                ...cardFieldsFromRow(r),
                 sort_order: r.sort_order ?? 0,
                 status: r.status,
               });
@@ -227,7 +236,7 @@ export default function AdminPromotionsPage() {
   return (
     <AdminShell
       title="Promotions"
-      subtitle={`${posters?.length ?? 0} posters · shown on the web /promotions page · use ↑ ↓ to set the order`}
+      subtitle={`${posters?.length ?? 0} promotions · shown on the web /promotions page · use ↑ ↓ to set the order`}
       actions={
         <Button
           icon={Plus}
@@ -245,11 +254,11 @@ export default function AdminPromotionsPage() {
         rows={ordered}
         loading={loading}
         searchable
-        searchKeys={['title', 'link_url']}
+        searchKeys={['title', 'description', 'link_url']}
         searchPlaceholder="Search promotions…"
         noun="promotion"
         emptyIcon={ImageIcon}
-        emptyMessage="No promotions yet. Add a poster image to show it on /promotions."
+        emptyMessage="No promotions yet. Add one to show it on /promotions."
       />
 
       <Modal
@@ -269,27 +278,14 @@ export default function AdminPromotionsPage() {
         }
       >
         <form id="promo-form" onSubmit={save} className="grid gap-4">
-          <ImageUploadField
-            id="promo-image"
-            label="Promotion poster"
-            value={form.image_url}
-            onChange={(url) => setForm({ ...form, image_url: url })}
-            placeholder="https://… (offer poster image)"
+          <CardFormFields
+            form={form}
+            setForm={setForm}
+            noun="promotion"
+            imageId="promo-image"
+            imagePlaceholder="https://… (offer image)"
+            linkLabel="Link URL (optional — leave blank for a non-clickable promotion)"
           />
-          <Field label="Title (internal label, optional)">
-            <Input
-              value={form.title}
-              onChange={(e) => setForm({ ...form, title: e.target.value })}
-              placeholder="e.g. Weekend cashback"
-            />
-          </Field>
-          <Field label="Link URL (optional — leave blank for a non-clickable poster)">
-            <Input
-              value={form.link_url}
-              onChange={(e) => setForm({ ...form, link_url: e.target.value })}
-              placeholder="/register or https://…"
-            />
-          </Field>
           <Field label="Visibility">
             <Toggle
               checked={form.status === 'active'}

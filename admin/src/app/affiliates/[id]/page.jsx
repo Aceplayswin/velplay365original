@@ -6,10 +6,11 @@ import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft, User, FileText, DollarSign, Users, CreditCard, KeyRound, Activity,
   Loader2, SlidersHorizontal, TrendingUp, Pencil, Check, X, Minus, CheckCircle2, Clock,
-  Ban, ExternalLink,
+  Ban, ExternalLink, Calculator,
 } from 'lucide-react';
 import AdvancedTab from './_components/AdvancedTab';
 import PerformanceTab, { DEFAULT_RANGE } from './_components/PerformanceTab';
+import StatementsTab from './_components/StatementsTab';
 import {
   AdminShell,
   StatusBadge,
@@ -36,6 +37,7 @@ const TABS = [
   { id: 'performance', label: 'Performance', icon: TrendingUp },
   { id: 'kyc', label: 'KYC Docs', icon: FileText },
   { id: 'commission', label: 'Commission', icon: DollarSign },
+  { id: 'statements', label: 'Statements', icon: Calculator },
   { id: 'users', label: 'Referred Users', icon: Users },
   { id: 'payouts', label: 'Payout History', icon: CreditCard },
   { id: 'activity', label: 'Activity Log', icon: Activity },
@@ -288,6 +290,8 @@ export default function AffiliateDetailPage() {
           {activeTab === 'commission' && (
             <CommissionTab data={data} onSave={saveCommission} busy={busy} refreshing={loading} />
           )}
+
+          {activeTab === 'statements' && <StatementsTab affiliateId={params.id} />}
 
           {activeTab === 'users' && <ReferredUsersTab data={data} />}
 

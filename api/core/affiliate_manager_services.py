@@ -211,7 +211,7 @@ def _manager_commission(manager: AffiliateManager, affiliate_commission) -> dict
 
 
 _TOTAL_COUNTS = ('clicks', 'signups', 'ftds')
-# "bonus" is money added to players' wallets by hand. See adjustment_credit_aggregates.
+# "bonus" is Bonus Money added to players' wallets by hand. See adjustment_credit_aggregates.
 # "stake" is settled stakes and "win_loss" stakes minus winnings (positive when
 # players lost), from the game rounds the commission engine reads.
 _TOTAL_AMOUNTS = ('deposits', 'bonus', 'withdrawals', 'stake', 'win_loss', 'commission')
@@ -228,7 +228,7 @@ def _affiliate_totals(ids, start=None, end=None) -> dict[int, dict]:
     With ``start``/``end`` (dates, inclusive) only activity inside the range
     counts, by the same rules as ``affiliate_admin_services.affiliate_performance``:
     clicks by click time, signups by attribution, FTDs by first deposit,
-    completed deposits and withdrawals by completion, bonus (wallet credits
+    completed deposits and withdrawals by completion, bonus (Bonus Money
     added by hand) by when it was added, stake and win/loss by round time (as
     the engine counts them), commission by ledger period. Without
     them, everything to date.

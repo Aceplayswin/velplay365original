@@ -237,12 +237,10 @@ def request_application_info(affiliate_id: int, admin_id: int, message: str) -> 
 # Affiliate list and detail
 # ---------------------------------------------------------------------------
 
-def list_affiliates(*, status=None, tier=None, commission_type=None, q=None,
-                    limit=None, offset=0, scope_ids=None) -> dict:
-    """``scope_ids`` limits the records to those ids, and an empty list means
-    none. ``summary`` always covers the whole programme, so a scoped caller must
-    not pass it on."""
-    qs = Affiliate.objects.select_related('parent').exclude(
+def _listed_affiliates(*, status=None, tier=None, commission_type=None, q=None,
+                       scope_ids=None):
+    """The affiliates the admin list shows (applications excluded), filtered."""
+    qs = Affiliate.objects.exclude(
         status__in=[Affiliate.Status.PENDING, Affiliate.Status.REJECTED,
                     Affiliate.Status.INFO_REQUESTED]
     )
@@ -259,6 +257,41 @@ def list_affiliates(*, status=None, tier=None, commission_type=None, q=None,
             Q(name__icontains=q) | Q(email__icontains=q)
             | Q(company_name__icontains=q) | Q(code__icontains=q)
         )
+    return qs
+
+
+def list_affiliate_options(*, status=None, tier=None, commission_type=None, q=None,
+                           limit=None, offset=0) -> dict:
+    """The same affiliates as :func:`list_affiliates`, in the same order, with
+    only what a picker needs: no per-player money figures and no summary.
+
+    The console's affiliate dropdowns used to call the full list, which sums
+    the lifetime deposits, withdrawals and rounds of every referred player just
+    to show a name.
+    """
+    qs = _listed_affiliates(status=status, tier=tier,
+                            commission_type=commission_type, q=q)
+    rows = _window(
+        qs.order_by('-created_at').values('id', 'code', 'name', 'email', 'status'),
+        offset, limit,
+    )
+    return {
+        'records': list(rows),
+        'total': qs.count(),
+        'limit': limit,
+        'offset': offset,
+    }
+
+
+def list_affiliates(*, status=None, tier=None, commission_type=None, q=None,
+                    limit=None, offset=0, scope_ids=None) -> dict:
+    """``scope_ids`` limits the records to those ids, and an empty list means
+    none. ``summary`` always covers the whole programme, so a scoped caller must
+    not pass it on."""
+    qs = _listed_affiliates(
+        status=status, tier=tier, commission_type=commission_type, q=q,
+        scope_ids=scope_ids,
+    ).select_related('parent')
 
     total = qs.count()
     rows = list(_window(qs.order_by('-created_at'), offset, limit))
@@ -281,7 +314,7 @@ def list_affiliates(*, status=None, tier=None, commission_type=None, q=None,
     } if ids else {}
 
     # Lifetime completed withdrawals by the players each affiliate referred, the
-    # money added to those players' wallets by hand (the Bonus column), and their
+    # Bonus Money added to those players' wallets by hand (the Bonus column), and their
     # settled stakes and winnings (the commission engine's NGR source).
     withdrawal_totals = {}
     bonus_totals = {}

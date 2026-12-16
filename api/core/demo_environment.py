@@ -95,6 +95,7 @@ EXCLUDED_TABLES = frozenset({
     'affiliate_clicks',
     'affiliate_commission_ledger',
     'affiliate_commission_runs',
+    'affiliate_commission_statements',
     'affiliate_creatives',
     'affiliate_extras',
     'affiliate_fraud_flags',
@@ -105,6 +106,7 @@ EXCLUDED_TABLES = frozenset({
     'affiliate_managers',
     'affiliate_payout_methods',
     'affiliate_payouts',
+    'affiliate_player_assignments',
     # agent program
     'agents',
     'agent_settlements',

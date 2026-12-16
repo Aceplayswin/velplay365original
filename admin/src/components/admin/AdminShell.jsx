@@ -25,10 +25,12 @@ import {
   GalleryHorizontal,
   UserPlus,
   UserCog,
+  UserCheck,
   FileUser,
   Handshake,
   HandCoins,
   BadgeCheck,
+  Scale,
   LogOut,
   Menu,
   PanelLeftClose,
@@ -81,6 +83,12 @@ import {
 } from '@/services/adminApi';
 import { useBranding } from '@/hooks/useBranding';
 import { canView } from '@/components/admin/access';
+import NotificationBell from '@/components/admin/NotificationBell';
+import {
+  NOTIFICATION_MODULES,
+  stopAdminNotifications,
+  useAdminNotifications,
+} from '@/services/adminNotifications';
 
 
 const NAV_GROUPS = [
@@ -102,19 +110,21 @@ const NAV_GROUPS = [
     label: 'Finance',
     items: [
       { href: '/transactions', label: 'Transactions', icon: ArrowRightLeft, module: 'transactions' },
-      { href: '/deposits', label: 'Deposits', icon: ArrowDownToLine, module: 'deposits' },
-      { href: '/withdrawals', label: 'Withdrawals', icon: ArrowUpFromLine, module: 'withdrawals' },
+      { href: '/deposits', label: 'Deposits', icon: ArrowDownToLine, module: 'deposits', counter: 'deposit' },
+      { href: '/withdrawals', label: 'Withdrawals', icon: ArrowUpFromLine, module: 'withdrawals', counter: 'withdrawal' },
       { href: '/bonuses', label: 'Bonuses', icon: Gift, module: 'bonuses' },
     ],
   },
   {
     label: 'Affiliates',
     items: [
-      { href: '/affiliates/applications', label: 'Applications', icon: UserPlus, module: 'affiliate_applications' },
+      { href: '/affiliates/applications', label: 'Applications', icon: UserPlus, module: 'affiliate_applications', counter: 'affiliate_application' },
       { href: '/affiliates', label: 'Affiliate List', icon: Handshake, exact: true, module: 'affiliates' },
       { href: '/affiliates/managers', label: 'Affiliate Managers', icon: UserCog, module: 'affiliate_managers' },
+      { href: '/affiliates/player-assignment', label: 'Player Assignment', icon: UserCheck, module: 'affiliate_player_assignment' },
       { href: '/affiliates/payouts', label: 'Payout Approvals', icon: HandCoins, module: 'affiliate_payouts' },
       { href: '/affiliates/commissions', label: 'Commission Approvals', icon: BadgeCheck, module: 'affiliate_commissions' },
+      { href: '/affiliates/verification', label: 'Commission Verification', icon: Scale, module: 'affiliate_commission_verification' },
       { href: '/affiliates/settings', label: 'Global Settings', icon: SlidersHorizontal, module: 'affiliate_settings' },
       { href: '/affiliates/audit', label: 'Fraud/Audit', icon: ShieldAlert, module: 'affiliate_audit' },
     ],
@@ -122,7 +132,7 @@ const NAV_GROUPS = [
   {
     label: 'Agents',
     items: [
-      { href: '/agents/applications', label: 'Applications', icon: FileUser, module: 'agent_applications' },
+      { href: '/agents/applications', label: 'Applications', icon: FileUser, module: 'agent_applications', counter: 'agent_application' },
       { href: '/agents', label: 'Agent List', icon: Network, exact: true, module: 'agents' },
       { href: '/agents/credit', label: 'Credit & Settlement', icon: Wallet, module: 'agent_credit' },
       { href: '/agents/settings', label: 'Global Settings', icon: Settings2, module: 'agent_settings' },
@@ -266,7 +276,24 @@ function isFullyVisible(el, container) {
   return item.top >= box.top && item.bottom <= box.bottom;
 }
 
-function NavLink({ href, label, icon: Icon, exact, onNavigate, collapsed = false, demo = false }) {
+// How many items a page still has to act on, shown as a pill on its link.
+function NavCount({ count, collapsed }) {
+  if (!(count > 0)) return null;
+  // Expanded: at the end of the row. Collapsed: on the icon's top-right corner.
+  const place = collapsed
+    ? 'absolute left-1/2 top-0.5 ml-1 h-4 min-w-[1rem] px-1 text-[9px] ring-2 ring-slate-900'
+    : 'ml-auto h-5 min-w-[1.25rem] px-1.5 text-[11px]';
+  return (
+    <span
+      className={`grid shrink-0 place-items-center rounded-full bg-rose-500 font-bold leading-none text-white ${place}`}
+    >
+      {count > 99 ? '99+' : count}
+      <span className="sr-only"> pending</span>
+    </span>
+  );
+}
+
+function NavLink({ href, label, icon: Icon, exact, onNavigate, collapsed = false, demo = false, count = 0 }) {
   const pathname = usePathname();
   const active = exact ? pathname === href : pathname.startsWith(href);
   // Amber instead of indigo in the Demo section, so the two consoles never
@@ -308,6 +335,7 @@ function NavLink({ href, label, icon: Icon, exact, onNavigate, collapsed = false
             }`}
         />
         <span className={collapsed ? 'sr-only' : 'truncate'}>{label}</span>
+        <NavCount count={count} collapsed={collapsed} />
       </Link>
       {collapsed && tip &&
         createPortal(
@@ -317,6 +345,7 @@ function NavLink({ href, label, icon: Icon, exact, onNavigate, collapsed = false
             className="pointer-events-none fixed z-[80] -translate-y-1/2 whitespace-nowrap rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white shadow-lg shadow-black/40"
           >
             {label}
+            {count > 0 && <span className="font-medium text-rose-300"> · {count} pending</span>}
           </span>,
           document.body,
         )}
@@ -385,6 +414,9 @@ function SidebarContent({ onNavigate, access, collapsed = false }) {
   }, []);
 
   const demo = isDemoPath(pathname);
+  // Pending counts are live data, so the Demo section's links carry none.
+  const { pending } = useAdminNotifications();
+  const countFor = (item) => (!demo && item.counter ? pending?.[item.counter] ?? 0 : 0);
   const groups = navGroupsFor(pathname).map((group) => ({
     ...group,
     items: group.items.filter((item) => canView(access, item.module)),
@@ -439,7 +471,14 @@ function SidebarContent({ onNavigate, access, collapsed = false }) {
             )}
             <div className="space-y-0.5">
               {group.items.map((item) => (
-                <NavLink key={item.href} {...item} collapsed={collapsed} demo={demo} onNavigate={onNavigate} />
+                <NavLink
+                  key={item.href}
+                  {...item}
+                  count={countFor(item)}
+                  collapsed={collapsed}
+                  demo={demo}
+                  onNavigate={onNavigate}
+                />
               ))}
             </div>
           </div>
@@ -580,12 +619,26 @@ function AccountMenu({ roleLabel, showSettings, onLogout }) {
   );
 }
 
+// The signed-in account's access profile, kept across the remount every
+// navigation causes. Without it each page change re-requested
+// /access/me and, until the answer came back, showed a restricted operator
+// every sidebar item. Keyed by token, so another sign-in never sees it. It
+// only shapes the sidebar: the API enforces every permission on its own.
+const ACCESS_FRESH_MS = 30_000;
+let accessCache = null; // { token, value, at }
+
+function cachedAccess(token) {
+  return token && accessCache?.token === token ? accessCache : null;
+}
+
 export function AdminShell({ children, title, subtitle, actions }) {
   const router = useRouter();
   const pathname = usePathname();
   const [ready, setReady] = useState(false);
   const [role, setRole] = useState('');
-  const [access, setAccess] = useState(null);
+  const [access, setAccess] = useState(() =>
+    typeof window === 'undefined' ? null : cachedAccess(getAdminToken())?.value ?? null,
+  );
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(readNavCollapsed);
 
@@ -600,20 +653,28 @@ export function AdminShell({ children, title, subtitle, actions }) {
   };
 
   useEffect(() => {
-    if (!getAdminToken()) {
+    const token = getAdminToken();
+    if (!token) {
       router.replace('/login');
-      return;
+      return undefined;
     }
     setRole(getAdminRole() || 'admin');
     setReady(true);
+    const cached = cachedAccess(token);
+    if (cached) {
+      setAccess(cached.value);
+      if (Date.now() - cached.at < ACCESS_FRESH_MS) return undefined;
+    }
     let cancelled = false;
     adminApi('/api/v1/admin/access/me')
       .then((res) => {
+        accessCache = { token, value: res, at: Date.now() };
         if (!cancelled) setAccess(res);
       })
       .catch(() => {
-        // A missing profile must not hide the console. Full access until it loads.
-        if (!cancelled) setAccess({ unrestricted: true, permissions: [] });
+        // A missing profile must not hide the console. Full access until it
+        // loads, unless an earlier answer is already on screen.
+        if (!cancelled && !cached) setAccess({ unrestricted: true, permissions: [] });
       });
     return () => {
       cancelled = true;
@@ -627,9 +688,17 @@ export function AdminShell({ children, title, subtitle, actions }) {
       confirmText: 'Sign out',
     });
     if (!ok) return;
+    stopAdminNotifications();
     clearAdminToken();
     router.push('/login');
   };
+
+  // Notifications are for roles that can open at least one of their pages.
+  // Until the role loads (access is null) that is everyone.
+  const notify = canView(access, NOTIFICATION_MODULES);
+  useEffect(() => {
+    if (!notify) stopAdminNotifications();
+  }, [notify]);
 
   if (!ready) {
     return (
@@ -700,6 +769,7 @@ export function AdminShell({ children, title, subtitle, actions }) {
           <div className="ml-auto flex items-center gap-2.5">
             {actions}
             {canView(access, 'demo') && <EnvironmentSwitch demo={demo} />}
+            {notify && <NotificationBell />}
             <AccountMenu
               roleLabel={roleLabel}
               showSettings={!demo && canView(access, ['access', 'demo'])}
@@ -1200,6 +1270,128 @@ export function StatusBadge({ status }) {
   );
 }
 
+/* ------------------------- Manual adjustment wallet ------------------------ */
+
+// The two wallets a manual add/deduct can move. Nothing is preselected: the
+// admin picks one every time (see api/core/wallet_adjustments.py).
+export const ADJUSTMENT_WALLETS = [
+  {
+    value: 'real_money',
+    label: 'Real Money',
+    balanceKey: 'main_balance',
+    hint: 'Main balance · withdrawable',
+  },
+  {
+    value: 'bonus_money',
+    label: 'Bonus Money',
+    balanceKey: 'bonus_balance',
+    hint: 'Bonus balance · not withdrawable',
+  },
+];
+
+const ADJUSTMENT_WALLET_TONES = {
+  real_money: 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/30',
+  bonus_money: 'bg-violet-500/10 text-violet-300 ring-violet-500/30',
+};
+
+/** "Manual · Real Money" or "Manual · Bonus Money" for a manual adjustment row. */
+export function AdjustmentWalletBadge({ row }) {
+  const category = row?.adjustment_category;
+  if (!category) return null;
+  const label =
+    row.adjustment_category_label ??
+    ADJUSTMENT_WALLETS.find((w) => w.value === category)?.label ??
+    category;
+  return (
+    <span
+      className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${
+        ADJUSTMENT_WALLET_TONES[category] ?? 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+      }`}
+    >
+      Manual · {label}
+    </span>
+  );
+}
+
+/** A ledger Type cell: a manual adjustment shows which wallet it moved, and who. */
+export function LedgerTypeCell({ row }) {
+  if (row?.adjustment_category) {
+    return (
+      <div className="flex flex-col items-start gap-1">
+        <span className="whitespace-nowrap text-slate-300">Manual adjustment</span>
+        <AdjustmentWalletBadge row={row} />
+        {row.adjusted_by && (
+          <span className="whitespace-nowrap text-[11px] text-slate-500">
+            by {row.adjusted_by}
+          </span>
+        )}
+      </div>
+    );
+  }
+  return (
+    <span className="capitalize text-slate-300">
+      {String(row?.type || '—').replace(/_/g, ' ')}
+    </span>
+  );
+}
+
+// The Deposits page and report tell these five kinds of row apart (see
+// api/core/wallet_adjustments.py KIND_LABELS). Only a regular deposit came in
+// through a payment method; the manual kinds are never counted as deposits.
+export const MANUAL_ADJUSTMENT_KINDS = [
+  { value: 'real_money_addition', label: 'Manual Real Money addition', short: 'Real Money added' },
+  { value: 'real_money_deduction', label: 'Manual Real Money deduction', short: 'Real Money deducted' },
+  { value: 'bonus_money_addition', label: 'Manual Bonus addition', short: 'Bonus added' },
+  { value: 'bonus_money_deduction', label: 'Manual Bonus deduction', short: 'Bonus deducted' },
+];
+
+// The Deposits page's Category filter ('' is every row).
+export const CASHIER_CATEGORY_OPTIONS = [
+  { value: '', label: 'All' },
+  { value: 'deposit', label: 'Regular deposits' },
+  { value: 'manual', label: 'All manual adjustments' },
+  ...MANUAL_ADJUSTMENT_KINDS.map(({ value, label }) => ({ value, label: `${label}s` })),
+];
+
+const CASHIER_CATEGORY_TONES = {
+  deposit: 'bg-sky-500/10 text-sky-300 ring-sky-500/30',
+  real_money_addition: 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/30',
+  real_money_deduction: 'bg-rose-500/10 text-rose-300 ring-rose-500/30',
+  bonus_money_addition: 'bg-violet-500/10 text-violet-300 ring-violet-500/30',
+  bonus_money_deduction: 'bg-amber-500/10 text-amber-300 ring-amber-500/30',
+};
+
+/** Regular deposit, or which manual adjustment a cashier row is. */
+export function CashierCategoryBadge({ row }) {
+  const kind = row?.cashier_category;
+  if (!kind) return <span className="text-slate-600">—</span>;
+  return (
+    <span
+      className={`inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${
+        CASHIER_CATEGORY_TONES[kind] ?? 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+      }`}
+    >
+      {row.cashier_category_label ?? kind}
+    </span>
+  );
+}
+
+/** A cashier amount: a manual deduction reads as one (−₹500, in red). */
+export function CashierAmount({ row, className = '' }) {
+  const signed = Number(row?.signed_amount ?? row?.amount ?? 0);
+  const deduction = !!row?.adjustment_category && signed < 0;
+  return (
+    <span
+      className={`font-semibold tabular-nums ${
+        deduction ? 'text-rose-400' : 'text-emerald-400'
+      } ${className}`}
+    >
+      {deduction ? '−' : ''}
+      {inr(Math.abs(signed))}
+    </span>
+  );
+}
+
 /* ----------------------------- Transaction ref ----------------------------- */
 
 // Same row rhythm as the round settlement report: icon, small uppercase
@@ -1314,10 +1506,16 @@ function TxSettlementReport({ tx }) {
   const stake = tx.bet_amount == null ? null : Number(tx.bet_amount);
   const payout = betPending || tx.win_amount == null ? null : Number(tx.win_amount);
   const amountLost = stake == null || payout == null ? null : Math.max(0, stake - payout);
+  // A manual adjustment (either wallet) is stored signed: negative is a deduction.
+  const manual = !!tx.adjustment_category;
   const outgoing =
     tx.type === 'withdrawal' ||
+    (manual && Number(tx.amount) < 0) ||
     (isBet && (tx.result === 'lost' || (profit != null && profit < 0) || tx.notes === 'Loss'));
-  const incoming = ['deposit', 'bonus_credit', 'refund'].includes(tx.type) || (isBet && !betPending && !outgoing);
+  const incoming =
+    (manual && Number(tx.amount) >= 0) ||
+    (!manual && ['deposit', 'bonus_credit', 'refund'].includes(tx.type)) ||
+    (isBet && !betPending && !outgoing);
   const note =
     tx.notes && !(isBet && (tx.notes === 'Win' || tx.notes === 'Loss')) ? tx.notes : null;
   const user = tx.full_name ? `${tx.full_name} (${tx.username})` : tx.username;
@@ -1342,7 +1540,7 @@ function TxSettlementReport({ tx }) {
     pillText = txLabel(status);
   } else if (terminal && outgoing) {
     pillTone = 'loss';
-    pillText = `Net out: −${inr(tx.amount)}`;
+    pillText = `Net out: −${inr(Math.abs(Number(tx.amount)))}`;
   } else if (terminal && incoming) {
     pillTone = 'profit';
     pillText = `Net in: +${inr(tx.amount)}`;
@@ -1367,11 +1565,17 @@ function TxSettlementReport({ tx }) {
           {txDash(user)}
         </TxReportRow>
         <TxReportRow icon={List} label="Type">
-          {txLabel(tx.type)}
+          {manual ? 'Manual adjustment' : txLabel(tx.type)}
         </TxReportRow>
-        <TxReportRow icon={CreditCard} label="Method">
-          {txDash(tx.payment_method ? txLabel(tx.payment_method) : null)}
-        </TxReportRow>
+        {manual ? (
+          <TxReportRow icon={Wallet} label="Wallet">
+            <AdjustmentWalletBadge row={tx} />
+          </TxReportRow>
+        ) : (
+          <TxReportRow icon={CreditCard} label="Method">
+            {txDash(tx.payment_method ? txLabel(tx.payment_method) : null)}
+          </TxReportRow>
+        )}
         {isBet && (
           <TxReportRow icon={Gamepad2} label="Game" valueClass="text-indigo-300">
             {txDash(tx.game_name)}
@@ -1508,10 +1712,14 @@ function TxSettlementReport({ tx }) {
               label="Amount"
               iconClass={outgoing ? 'text-rose-400' : incoming ? 'text-emerald-400' : 'text-slate-500'}
             >
-              {inr(tx.amount)}
+              {inr(manual ? Math.abs(Number(tx.amount)) : tx.amount)}
             </TxReportRow>
-            <TxReportRow icon={CreditCard} label="Method">
-              {txDash(tx.payment_method ? txLabel(tx.payment_method) : null)}
+            <TxReportRow icon={CreditCard} label={manual ? 'Wallet' : 'Method'}>
+              {manual ? (
+                <AdjustmentWalletBadge row={tx} />
+              ) : (
+                txDash(tx.payment_method ? txLabel(tx.payment_method) : null)
+              )}
             </TxReportRow>
           </>
         )}
@@ -2424,19 +2632,26 @@ export function useAdminData(fetcher, deps = []) {
   // overwrites the one on screen.
   const latest = useRef(0);
 
-  const reload = () => {
+  // `reload({ silent: true })` refetches behind the rows already on screen:
+  // no skeleton, and a failure keeps them rather than showing an error. Used
+  // when a notification says the list has changed.
+  const reload = (options) => {
     if (!fetcher) return;
+    const silent = options?.silent === true;
     const request = ++latest.current;
-    setLoading(true);
-    setError(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     adminApi(fetcher)
       .then((result) => {
         if (request === latest.current) setData(result);
       })
       .catch((e) => {
-        if (request === latest.current) setError(e.message);
+        if (request === latest.current && !silent) setError(e.message);
       })
       .finally(() => {
+        // Also after a silent reload: it may have overtaken a loud one.
         if (request === latest.current) setLoading(false);
       });
   };

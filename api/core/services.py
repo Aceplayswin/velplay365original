@@ -421,24 +421,41 @@ def login_admin(username: str, password: str) -> dict:
     )
     if not admin or not admin.password_hash or not _check_password(password, admin.password_hash):
         raise ValueError('Invalid credentials')
-    # Admins may be signed in on several devices/browsers at once, so unlike
-    # login_user this neither rotates active_session_id nor embeds a 'sid' —
-    # earlier admin tokens stay valid until they expire.
     admin.last_login_at = timezone.now()
-    admin.save(update_fields=['last_login_at'])
     return {
-        'token': sign_token(
-            {'sub': admin.id, 'role': admin.role},
-            tenant=get_current_tenant_id(),
-        ),
+        # One console session per account: this login signs out any other.
+        'token': start_admin_session(admin, update_fields=['last_login_at']),
         'role': admin.role,
         # Returned so the caller can attribute the login-history row.
         'adminId': admin.id,
     }
 
 
+def start_admin_session(admin: User, update_fields: list[str] | None = None) -> str:
+    """Make a new token the only console session ``admin`` holds.
+
+    The fresh session id replaces ``active_session_id``, so every token issued
+    to this account before, on any device, stops verifying
+    (core/middleware.py). ``update_fields`` saves other pending changes to the
+    row in the same write.
+    """
+    session_id = uuid.uuid4().hex
+    admin.active_session_id = session_id
+    admin.save(update_fields=['active_session_id', *(update_fields or [])])
+    return sign_token(
+        {'sub': admin.id, 'role': User.Role.ADMIN, 'sid': session_id},
+        tenant=get_current_tenant_id(),
+    )
+
+
+def end_admin_sessions(admin: User) -> None:
+    """Sign ``admin`` out everywhere. No token matches an empty session id."""
+    admin.active_session_id = None
+    admin.save(update_fields=['active_session_id'])
+
+
 def change_password(user_id: int, current_password: str, new_password: str) -> dict:
-    """Player-initiated password change. Verifies the current password first."""
+    """Signed-in password change (player or admin). Verifies the current password first."""
     user = User.objects.filter(id=user_id).first()
     if not user:
         raise ValueError('Account not found')
@@ -451,6 +468,11 @@ def change_password(user_id: int, current_password: str, new_password: str) -> d
     if new_password == current_password:
         raise ValueError('New password must be different from the current one')
     user.password_hash = _hash_password(new_password)
+    if user.role == User.Role.ADMIN:
+        # Every other device is signed out. This one carries on with the new
+        # token, which the caller must store in place of the old one.
+        token = start_admin_session(user, update_fields=['password_hash', 'updated_at'])
+        return {'updated': True, 'token': token}
     user.save(update_fields=['password_hash', 'updated_at'])
     return {'updated': True}
 
@@ -489,7 +511,7 @@ SOCIAL_LINKS_DEFAULTS = {
     'facebook': '',
     'instagram': '',
     'twitter': '',
-    # 'whatsapp': 'https://wa.link/velplay360',
+    # 'whatsapp': 'https://wa.link/velplay365',
     'whatsapp': '',
 
 }
@@ -989,6 +1011,7 @@ def create_withdrawal(
     amount: float,
     payment_method: str,
     destination: dict | None = None,
+    bank_account_id: int | None = None,
 ) -> dict:
     """Player action: request a payout of real money.
 
@@ -999,14 +1022,23 @@ def create_withdrawal(
 
     ``destination`` carries the method-specific payout details (UPI id, bank
     account, crypto wallet); they are validated and stored on the transaction
-    so an admin can actually pay the request out.
+    so an admin can actually pay the request out. For a bank transfer the
+    player may instead name one of their saved accounts (``bank_account_id``,
+    see core.bank_accounts); its details are copied onto the transaction the
+    same way, so a later edit to the saved account does not change this one.
 
     A player may have only one withdrawal awaiting review: a new request is
     refused until the admin approves or rejects the open one.
     """
+    from core import bank_accounts
+
     _require_player(user_id)
     if not math.isfinite(amount) or amount <= 0:
         raise ValueError('Enter a valid amount.')
+    if bank_account_id is not None:
+        if payment_method != 'bank_transfer':
+            raise ValueError('A saved bank account can only be used for a bank transfer.')
+        destination = bank_accounts.withdrawal_destination(user_id, bank_account_id)
     reference = _format_destination(payment_method, destination)
     wallet_data = get_wallet(user_id)
     # Checked ahead of the balance: the open request's hold has already shrunk
@@ -1053,6 +1085,9 @@ def create_withdrawal(
             'payment_processing',
         ):
             WithdrawalStage.objects.create(transaction=tx, stage=stage, status='pending')
+        if bank_account_id is not None:
+            # Puts this account first on the withdraw page next time.
+            bank_accounts.mark_used(user_id, bank_account_id)
 
     # The withdrawal now waits for the product admin to approve or reject it
     # (see approve_withdrawal / reject_withdrawal).
@@ -1283,6 +1318,10 @@ def list_active_banners():
             'title': b.title,
             'image_url': b.image_url,
             'link_url': b.link_url,
+            # poster | image_left | image_right — how the slide is laid out.
+            'layout': b.layout or 'poster',
+            'description': b.description,
+            'button_text': b.button_text,
         }
         for b in Banner.objects.filter(status='active').order_by('sort_order', 'id')
     ]
@@ -1297,6 +1336,10 @@ def list_active_promotion_posters():
             'title': p.title,
             'image_url': p.image_url,
             'link_url': p.link_url,
+            # poster | image_left | image_right — how the card is laid out.
+            'layout': p.layout or 'poster',
+            'description': p.description,
+            'button_text': p.button_text,
         }
         for p in PromotionPoster.objects.filter(status='active').order_by('sort_order', 'id')
     ]
@@ -1361,21 +1404,15 @@ def get_dashboard_stats() -> dict:
     # rows in this window makes "Today: Sum of Deposits" equal the Approved
     # sum when that page's Created filter is today.
     #
-    # A manual wallet adjustment (see wallet_adjustment()) is stored as
-    # type=adjustment rather than deposit/withdrawal, but it credits or debits
-    # real balance just the same, and the Deposits/Withdrawals console pages
-    # already fold it in by the sign of the amount (see _cashier_type_filter
-    # in admin_services.py). Adjustment rows are signed (debit negative), so
-    # amounts are summed by magnitude.
+    # Payments only: a manual wallet adjustment (see
+    # admin_services.wallet_adjustment) is never a deposit or a withdrawal.
+    # The Deposits page totals it separately from payment deposits, and this
+    # matches that page's payment totals.
     ist_today = now.astimezone(IST).date()
     ist_start = datetime.combine(ist_today, time.min, tzinfo=IST)
     ist_end = datetime.combine(ist_today + timedelta(days=1), time.min, tzinfo=IST)
-    deposit_type_filter = Q(type=Transaction.TxType.DEPOSIT) | Q(
-        type=Transaction.TxType.ADJUSTMENT, amount__gte=0
-    )
-    withdrawal_type_filter = Q(type=Transaction.TxType.WITHDRAWAL) | Q(
-        type=Transaction.TxType.ADJUSTMENT, amount__lt=0
-    )
+    deposit_type_filter = Q(type=Transaction.TxType.DEPOSIT)
+    withdrawal_type_filter = Q(type=Transaction.TxType.WITHDRAWAL)
     deposits_today = Transaction.objects.filter(
         deposit_type_filter,
         status=Transaction.Status.COMPLETED,
@@ -1564,11 +1601,81 @@ def _blank_player_figures() -> dict:
     }
 
 
+_ROUND_SUM_KEYS = (
+    'casino_bet',
+    'casino_settled_bet',
+    'casino_win',
+    'sports_bet',
+    'sports_settled_bet',
+    'sports_win',
+)
+
+
+def _player_round_sums(user_ids: list[int]) -> dict[int, dict]:
+    """Casino and sports stake / settled stake / win per player, as Decimals.
+
+    A round is sports when its game is a sports game: the game's category slug
+    is a sports category, or the category row it points at is flagged
+    ``is_sports``. A round with no ``game_id`` is classified by the game of its
+    session instead. A round whose game or session row is missing is casino.
+
+    The games are classified once, in SQL (so the slug match keeps the
+    column's collation), and the rounds are summed per (player, game) without
+    joining the catalog. Joining games, categories and sessions for every
+    round made the old single query read five extra rows per round. Only
+    players with at least one round appear in the result.
+    """
+    from core.repositories import sports_category_slugs
+
+    slugs = list(sports_category_slugs())
+    sports_games = set(
+        Game.objects.filter(Q(category__in=slugs) | Q(category_ref__is_sports=True))
+        .values_list('id', flat=True)
+    )
+    settled = Q(settle_status=GameRound.SettleStatus.SETTLED)
+    sums = {
+        'bet': Sum('bet_amount'),
+        'settled_bet': Sum('bet_amount', filter=settled),
+        'win': Sum('win_amount', filter=settled),
+    }
+    totals: dict[int, dict] = {}
+
+    def add(user_id, game_id, row):
+        bucket = totals.get(user_id)
+        if bucket is None:
+            bucket = totals[user_id] = dict.fromkeys(_ROUND_SUM_KEYS, Decimal('0'))
+        side = 'sports' if game_id in sports_games else 'casino'
+        bucket[f'{side}_bet'] += row['bet'] or 0
+        bucket[f'{side}_settled_bet'] += row['settled_bet'] or 0
+        bucket[f'{side}_win'] += row['win'] or 0
+
+    with_game = (
+        GameRound.objects.filter(user_id__in=user_ids, game_id__isnull=False)
+        .values('user_id', 'game_id')
+        .annotate(**sums)
+        .order_by()
+    )
+    for row in with_game:
+        add(row['user_id'], row['game_id'], row)
+    # Rounds the provider reported without a game: classified by the session's
+    # game. ``session__game_id`` is NULL when the session row is missing.
+    without_game = (
+        GameRound.objects.filter(user_id__in=user_ids, game_id__isnull=True)
+        .values('user_id', 'session__game_id')
+        .annotate(**sums)
+        .order_by()
+    )
+    for row in without_game:
+        add(row['user_id'], row['session__game_id'], row)
+    return totals
+
+
 def _player_list_figures(user_ids: list[int]) -> dict[int, dict]:
     """Lifetime money columns for the admin Users table, one query per source.
 
-    Deposits and withdrawals follow the cashier pages (completed rows, with
-    manual adjustments folded in by sign). Bonus is what was awarded, not the
+    Deposits and withdrawals are completed payments only, like the cashier
+    pages' payment totals: a manual wallet adjustment is never counted as
+    either. Bonus is what was awarded, not the
     bonus wallet left. Bet columns are stake volume, including bets still
     open. Winning, loss and P/L use settled play only, from the player's side:
     winning is money paid back, loss is settled stake that was not paid back,
@@ -1580,15 +1687,19 @@ def _player_list_figures(user_ids: list[int]) -> dict[int, dict]:
     if not user_ids:
         return figures
 
-    deposit_q = Q(type=Transaction.TxType.DEPOSIT) | Q(
-        type=Transaction.TxType.ADJUSTMENT, amount__gte=0
-    )
-    withdraw_q = Q(type=Transaction.TxType.WITHDRAWAL) | Q(
-        type=Transaction.TxType.ADJUSTMENT, amount__lt=0
-    )
+    deposit_q = Q(type=Transaction.TxType.DEPOSIT)
+    withdraw_q = Q(type=Transaction.TxType.WITHDRAWAL)
     for row in (
+        # Only these two types can reach either sum. Saying so in the WHERE
+        # lets MySQL use idx_tx_type_status instead of reading every bet
+        # settlement (nearly all of the table) and discarding it.
         Transaction.objects.filter(
-            user_id__in=user_ids, status=Transaction.Status.COMPLETED
+            user_id__in=user_ids,
+            status=Transaction.Status.COMPLETED,
+            type__in=[
+                Transaction.TxType.DEPOSIT,
+                Transaction.TxType.WITHDRAWAL,
+            ],
         )
         .values('user_id')
         .annotate(
@@ -1616,36 +1727,10 @@ def _player_list_figures(user_ids: list[int]) -> dict[int, dict]:
     ):
         figures[row['user_id']]['affiliate_earning'] = _money(row['earned'])
 
-    from core.repositories import sports_category_slugs
-
-    slugs = list(sports_category_slugs())
-    sports_q = (
-        Q(game__category__in=slugs)
-        | Q(game__category_ref__is_sports=True)
-        | (
-            Q(game__isnull=True)
-            & (
-                Q(session__game__category__in=slugs)
-                | Q(session__game__category_ref__is_sports=True)
-            )
-        )
-    )
-    settled = Q(settle_status=GameRound.SettleStatus.SETTLED)
     settled_bet = {}
     payout = {}
-    for row in (
-        GameRound.objects.filter(user_id__in=user_ids)
-        .values('user_id')
-        .annotate(
-            casino_bet=Sum('bet_amount', filter=~sports_q),
-            casino_settled_bet=Sum('bet_amount', filter=~sports_q & settled),
-            casino_win=Sum('win_amount', filter=~sports_q & settled),
-            sports_bet=Sum('bet_amount', filter=sports_q),
-            sports_settled_bet=Sum('bet_amount', filter=sports_q & settled),
-            sports_win=Sum('win_amount', filter=sports_q & settled),
-        )
-    ):
-        bucket = figures[row['user_id']]
+    for user_id, row in _player_round_sums(user_ids).items():
+        bucket = figures[user_id]
         casino_settled = _money(row['casino_settled_bet'])
         casino_win = _money(row['casino_win'])
         sports_settled = _money(row['sports_settled_bet'])
@@ -1654,8 +1739,8 @@ def _player_list_figures(user_ids: list[int]) -> dict[int, dict]:
         bucket['casino_pl'] = _money(casino_win - casino_settled)
         bucket['sports_bet'] = _money(row['sports_bet'])
         bucket['sports_pl'] = _money(sports_win - sports_settled)
-        settled_bet[row['user_id']] = casino_settled + sports_settled
-        payout[row['user_id']] = casino_win + sports_win
+        settled_bet[user_id] = casino_settled + sports_settled
+        payout[user_id] = casino_win + sports_win
 
     for uid, bucket in figures.items():
         won = _money(payout.get(uid, 0))
@@ -1687,7 +1772,15 @@ def list_users(
     applied in the query, so an older account is found even when it would have
     fallen outside a page of the newest rows.
     """
-    qs = _player_users().select_related('wallet', 'usersetting')
+    # Only the columns player_list_rows reads, so a full listing does not load
+    # (or build models from) password hashes, 2FA secrets and session ids.
+    # Reading any other field on these rows would cost a query per row; the
+    # query-count test in core/test_performance.py guards against that.
+    qs = (
+        _player_users()
+        .select_related('wallet', 'usersetting')
+        .only(*PLAYER_LIST_ROW_FIELDS)
+    )
     if status:
         qs = qs.filter(account_status=status)
 
@@ -1739,6 +1832,27 @@ def list_users(
     else:
         qs = list(ordered[offset : offset + max(0, limit)])
     return player_list_rows(qs)
+
+
+# Every field player_list_rows reads. Pass to ``.only()`` together with
+# ``select_related('wallet', 'usersetting')``.
+PLAYER_LIST_ROW_FIELDS = (
+    'id',
+    'username',
+    'full_name',
+    'phone',
+    'country_code',
+    'state',
+    'signup_ip',
+    'created_by',
+    'account_status',
+    'created_at',
+    'last_login_at',
+    'wallet__main_balance',
+    'wallet__bonus_balance',
+    'usersetting__affiliate_id',
+    'usersetting__agent_id',
+)
 
 
 def player_list_rows(users: list) -> list[dict]:

@@ -106,7 +106,9 @@ export default function AdminBonusesPage() {
   const demo = isDemoPath(usePathname());
   const { data: bonuses, loading, reload } = useAdminData('/api/v1/admin/bonuses');
   const { data: stats, reload: reloadStats } = useAdminData('/api/v1/admin/bonuses/stats');
-  const { data: affiliateData } = useAdminData('/api/v1/admin/affiliates?limit=1000');
+  // `view=options`: the picker needs names only, not each affiliate's
+  // lifetime player money figures (which the full list computes).
+  const { data: affiliateData } = useAdminData('/api/v1/admin/affiliates?limit=1000&view=options');
   const affiliates = Array.isArray(affiliateData)
     ? affiliateData
     : affiliateData?.records ?? [];
