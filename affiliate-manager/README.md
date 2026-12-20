@@ -29,7 +29,7 @@ Run `deploy.ps1` from the repo root. For the first deploy, enter
 - creates the API tables when it deploys `api`;
 - copies `NEXT_PUBLIC_API_URL` from the affiliate portal's env file if this app has
   none yet, and stops before building anything if neither app has one;
-- runs the app under pm2 as `mahakal-affiliate-manager` on port 3005.
+- runs the app under pm2 as `velplay360-affiliate-manager` on port 3005.
 
 Two things stay manual. Point a domain or proxy at port 3005, and set
 `NEXT_PUBLIC_AFFILIATE_MANAGER_URL` in the admin app's env file, then rebuild it, so

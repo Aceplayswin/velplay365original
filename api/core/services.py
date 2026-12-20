@@ -510,7 +510,7 @@ SOCIAL_LINKS_DEFAULTS = {
     'facebook': '',
     'instagram': '',
     'twitter': '',
-    # 'whatsapp': 'https://wa.link/mahakalworld',
+    # 'whatsapp': 'https://wa.link/velplay365',
     'whatsapp': '',
 
 }

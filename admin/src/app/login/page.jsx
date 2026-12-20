@@ -127,7 +127,7 @@ export default function AdminLoginPage() {
     }
   };
 
-  const consoleName = branding?.product_name ? `${branding.product_name}` : 'Mahakal World';
+  const consoleName = branding?.product_name ? `${branding.product_name}` : 'Velplay365';
   const year = new Date().getFullYear();
 
   if (checking) {
