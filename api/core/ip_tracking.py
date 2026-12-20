@@ -13,6 +13,7 @@ the rules change a few times a day.
 import ipaddress
 import logging
 
+from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
 
@@ -62,6 +63,20 @@ def normalize_ip(value) -> str | None:
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
         addr = addr.ipv4_mapped
     return str(addr)
+
+
+def trusted_client_ip(request):
+    peer = normalize_ip(request.META.get('REMOTE_ADDR'))
+    trusted = settings.GRAPHQL_TRUSTED_PROXIES
+    if peer in trusted:
+        for hop in reversed(request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')):
+            address = normalize_ip(hop)
+            if not address:
+                break
+            peer = address
+            if peer not in trusted:
+                break
+    return peer
 
 
 def get_client_ip(request) -> str | None:

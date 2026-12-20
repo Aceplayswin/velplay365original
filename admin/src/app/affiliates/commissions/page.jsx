@@ -1,16 +1,17 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   AdminShell,
   Button,
   DataTable,
+  DateRangeInput,
   ErrorState,
   Field,
   Input,
   Modal,
   Select,
-  StatCard,
   StatusBadge,
   Textarea,
   confirmDialog,
@@ -20,7 +21,8 @@ import {
   useAdminData,
 } from '@/components/admin/AdminShell';
 import { adminApi, adminDownload } from '@/services/adminApi';
-import { BadgeCheck, Check, Clock, Download, Pencil, PlayCircle, RotateCcw, Users, X, XCircle } from 'lucide-react';
+import { MiniGrid, Row, StatusChips, SummaryStrip, TabEmpty } from '@/components/admin/DetailUI';
+import { BadgeCheck, Check, Cpu, Download, Pencil, PlayCircle, RotateCcw, Search, X } from 'lucide-react';
 
 const STATUS_TABS = [
   ['pending', 'Need approval'],
@@ -39,6 +41,8 @@ const TYPES = [
   ['clawback', 'Clawback'],
 ];
 const TYPE_LABEL = Object.fromEntries(TYPES);
+const num = (n) => Number(n || 0).toLocaleString('en-IN');
+const initialsOf = (name = '') => String(name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('') || '?';
 
 // Amounts can change until the entry is in a payout request. Mirrors
 // edit_ledger_amount in the API, which has the final say.
@@ -54,6 +58,7 @@ const canEdit = (r) =>
  * same backend path as the affiliate detail screen and is audited.
  */
 export default function CommissionApprovalsPage() {
+  const router = useRouter();
   const [status, setStatus] = useState('pending');
   const [type, setType] = useState('all');
   const [from, setFrom] = useState('');
@@ -210,56 +215,115 @@ export default function CommissionApprovalsPage() {
   const selectedRows = rows.filter((r) => selectedIds.includes(r.id));
   const selectedPending = selectedRows.filter((r) => r.status === 'pending');
   const selectedApproved = selectedRows.filter((r) => r.status === 'approved' && !r.payout_id);
+  const selectable = (r) => r.status === 'pending' || (r.status === 'approved' && !r.payout_id);
+  const toggleSelected = (id) => setSelectedIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+
+  const AffiliateCell = ({ r }) => (
+    <div className="flex min-w-0 items-center gap-3">
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-700 text-xs font-bold uppercase text-white">
+        {initialsOf(r.affiliate_name)}
+      </span>
+      <div className="min-w-0">
+        <p className="truncate font-medium text-white">{r.affiliate_name}</p>
+        <p className="truncate text-xs">
+          <span className="text-orange-300">{r.tier_label}</span>
+          <span className="font-mono text-slate-500"> · {r.affiliate_code}</span>
+        </p>
+      </div>
+    </div>
+  );
+
+  const RowActions = ({ r, full = false }) => {
+    const edit = canEdit(r) && (
+      <Button variant={full ? 'secondary' : 'ghost'} size="sm" icon={Pencil} className={full ? 'py-2' : ''} title="Edit amount" aria-label={`Edit amount of entry ${r.id}`} onClick={() => openEdit(r)} />
+    );
+    if (r.status === 'pending') {
+      return (
+        <div className={full ? 'grid grid-cols-[auto_1fr_auto] gap-1.5' : 'flex justify-end gap-2'}>
+          {edit || (full && <span />)}
+          <Button variant="success" size="sm" icon={Check} className={full ? 'py-2' : ''} onClick={() => approveRows([r.id])}>Approve</Button>
+          <Button variant="danger" size="sm" icon={X} className={full ? 'py-2' : ''} title="Reject" aria-label={`Reject entry ${r.id}`} onClick={() => setReasonFor({ mode: 'reject', rows: [r] })} />
+        </div>
+      );
+    }
+    if (r.status === 'approved' && !r.payout_id && r.entry_type !== 'clawback') {
+      return (
+        <div className={full ? 'grid grid-cols-[auto_1fr] gap-1.5' : 'flex justify-end gap-2'}>
+          {edit || (full && <span />)}
+          <Button variant="secondary" size="sm" icon={RotateCcw} className={full ? 'py-2' : ''} onClick={() => setReasonFor({ mode: 'clawback', rows: [r] })}>
+            Claw back
+          </Button>
+        </div>
+      );
+    }
+    return edit ? <div className={full ? '' : 'flex justify-end'}>{edit}</div> : null;
+  };
+
+  const StatusCell = ({ r }) => (
+    <div className="min-w-0">
+      <StatusBadge status={r.status} />
+      {r.payout_id && <p className="mt-1 text-[10px] text-slate-500">In payout #{r.payout_id}</p>}
+      {r.notes && <p className="mt-1 max-w-[180px] truncate text-[10px] text-slate-500" title={r.notes}>{r.notes}</p>}
+    </div>
+  );
 
   const columns = [
     { key: 'id', label: 'Entry', render: (r) => <span className="font-mono text-xs text-slate-400">#{r.id}</span> },
-    { key: 'affiliate_name', label: 'Affiliate', render: (r) => (
-      <div>
-        <p className="font-medium text-white">{r.affiliate_name}</p>
-        <p className="text-xs text-amber-400">{r.tier_label} · {r.affiliate_code}</p>
-      </div>
-    ) },
+    { key: 'affiliate_name', label: 'Affiliate', render: (r) => <AffiliateCell r={r} /> },
     { key: 'entry_type', label: 'Type', render: (r) => (
       <div>
-        <p className="text-slate-200">{TYPE_LABEL[r.entry_type] || r.entry_type}</p>
+        <p className="whitespace-nowrap text-slate-200">{TYPE_LABEL[r.entry_type] || r.entry_type}</p>
         <p className="text-xs text-slate-500">{r.base_label}</p>
       </div>
     ) },
-    { key: 'period_start', label: 'Period', render: (r) => <span className="text-slate-300">{r.period_start}</span> },
+    { key: 'period_start', label: 'Period', render: (r) => <span className="whitespace-nowrap text-slate-300">{r.period_start}</span> },
     { key: 'player', label: 'Player / source', render: (r) => (
       <span className="text-slate-300">{r.player || r.source_affiliate_name || '—'}</span>
     ) },
-    { key: 'rate', label: 'Rate', render: (r) => <span className="text-slate-400">{r.rate ? `${r.rate}%` : '—'}</span> },
+    { key: 'rate', label: 'Rate', render: (r) => <span className="tabular-nums text-slate-400">{r.rate ? `${r.rate}%` : '—'}</span> },
     { key: 'amount', label: 'Amount', render: (r) => (
-      <span className={`font-bold ${r.amount < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{inr(r.amount)}</span>
+      <span className={`font-bold tabular-nums ${r.amount < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{inr(r.amount)}</span>
     ) },
-    { key: 'status', label: 'Status', render: (r) => (
-      <div>
-        <StatusBadge status={r.status} />
-        {r.payout_id && <p className="mt-1 text-[10px] text-slate-500">In payout #{r.payout_id}</p>}
-        {r.notes && <p className="mt-1 max-w-[180px] truncate text-[10px] text-slate-500" title={r.notes}>{r.notes}</p>}
-      </div>
-    ) },
-    { key: 'created_at', label: 'Created', render: (r) => <span className="text-xs text-slate-400">{fmtDate(r.created_at)}</span> },
-    { key: 'actions', label: '', render: (r) => (
-      <div className="flex justify-end gap-2">
-        {canEdit(r) && (
-          <Button variant="ghost" size="sm" icon={Pencil} title="Edit amount" aria-label={`Edit amount of entry ${r.id}`} onClick={() => openEdit(r)} />
-        )}
-        {r.status === 'pending' && (
-          <>
-            <Button variant="success" size="sm" icon={Check} onClick={() => approveRows([r.id])}>Approve</Button>
-            <Button variant="danger" size="sm" icon={X} title="Reject" onClick={() => setReasonFor({ mode: 'reject', rows: [r] })} />
-          </>
-        )}
-        {r.status === 'approved' && !r.payout_id && r.entry_type !== 'clawback' && (
-          <Button variant="secondary" size="sm" icon={RotateCcw} onClick={() => setReasonFor({ mode: 'clawback', rows: [r] })}>
-            Claw back
-          </Button>
-        )}
-      </div>
-    ) },
+    { key: 'status', label: 'Status', render: (r) => <StatusCell r={r} /> },
+    { key: 'created_at', label: 'Created', render: (r) => <span className="whitespace-nowrap text-xs text-slate-400">{fmtDate(r.created_at)}</span> },
+    { key: 'actions', label: '', render: (r) => <RowActions r={r} /> },
   ];
+
+  // Phones: one card per entry. Selection lives here because the table's
+  // checkbox column is desktop-only.
+  const mobileCard = (r) => (
+    <div className="min-w-0">
+      <div className="flex items-start gap-3">
+        {selectable(r) && (
+          <input
+            type="checkbox"
+            checked={selectedIds.includes(r.id)}
+            onChange={() => toggleSelected(r.id)}
+            aria-label={`Select entry ${r.id}`}
+            className="mt-2.5 h-4 w-4 shrink-0 accent-indigo-500"
+          />
+        )}
+        <div className="min-w-0 flex-1"><AffiliateCell r={r} /></div>
+        <span className="shrink-0 font-mono text-[11px] text-slate-500">#{r.id}</span>
+      </div>
+      <div className={`mt-3 flex items-end justify-between gap-3 rounded-lg border px-3 py-2 ${r.amount < 0 ? 'border-rose-500/20 bg-rose-500/5' : 'border-emerald-500/20 bg-emerald-500/5'}`}>
+        <div className="min-w-0">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Amount</p>
+          <p className={`font-display text-lg font-bold tabular-nums ${r.amount < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{inr(r.amount)}</p>
+        </div>
+        <div className="shrink-0 text-right"><StatusCell r={r} /></div>
+      </div>
+      <MiniGrid items={[
+        ['Type', TYPE_LABEL[r.entry_type] || r.entry_type],
+        ['Period', r.period_start],
+        ['Rate', r.rate ? `${r.rate}%` : '—'],
+        ['Player / source', r.player || r.source_affiliate_name || '—'],
+      ]}
+      />
+      {r.base_label && <p className="mt-2 break-words text-[11px] text-slate-500">{r.base_label} · {fmtDate(r.created_at)}</p>}
+      <div className="mt-3 empty:hidden"><RowActions r={r} full /></div>
+    </div>
+  );
 
   if (error) {
     return (
@@ -270,13 +334,30 @@ export default function CommissionApprovalsPage() {
   }
 
   const lastRun = summary?.last_run;
+  const runFailed = lastRun?.status === 'failed';
+
+  const cells = [
+    { label: 'Awaiting approval', value: num(summary?.pending_count ?? 0), tone: summary?.pending_count ? 'text-amber-400' : undefined },
+    { label: 'Pending amount', value: inr(summary?.pending_amount ?? 0), tone: 'text-amber-300' },
+    { label: 'Affiliates waiting', value: num(summary?.pending_affiliates ?? 0), tone: 'text-indigo-300' },
+    { label: 'Approved this month', value: inr(summary?.approved_this_month ?? 0), tone: 'text-emerald-400' },
+    { label: 'Rejected', value: num(summary?.rejected_count ?? 0), tone: summary?.rejected_count ? 'text-rose-400' : undefined },
+    { label: 'Clawed back', value: num(summary?.clawed_back_count ?? 0), tone: summary?.clawed_back_count ? 'text-rose-400' : undefined },
+  ];
+
+  const tabCount = {
+    pending: summary?.pending_count,
+    rejected: summary?.rejected_count,
+    clawed_back: summary?.clawed_back_count,
+  };
 
   return (
     <AdminShell
       title="Commission Approvals"
       subtitle="Verify calculated commission before it becomes withdrawable"
       actions={(
-        <div className="flex flex-wrap gap-2">
+        // Header copy from sm up; phones get the grid at the top of the page.
+        <div className="hidden gap-2 sm:flex">
           <Button variant="secondary" icon={Download} onClick={exportCsv}>Export CSV</Button>
           <Button variant="secondary" icon={PlayCircle} busy={busy} onClick={runEngine}>Run commissions now</Button>
           {status === 'pending' && rows.length > 0 && (
@@ -287,109 +368,139 @@ export default function CommissionApprovalsPage() {
         </div>
       )}
     >
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Awaiting approval"
-          value={`${summary?.pending_count ?? 0} · ${inr(summary?.pending_amount ?? 0)}`}
-          icon={Clock}
-          accent="amber"
-          hint={summary?.oldest_pending ? `Oldest: ${summary.oldest_pending}` : 'Nothing waiting'}
-        />
-        <StatCard label="Affiliates waiting" value={summary?.pending_affiliates ?? 0} icon={Users} accent="indigo" />
-        <StatCard label="Approved this month" value={inr(summary?.approved_this_month ?? 0)} icon={BadgeCheck} accent="emerald" />
-        <StatCard
-          label="Rejected / clawed back"
-          value={`${summary?.rejected_count ?? 0} / ${summary?.clawed_back_count ?? 0}`}
-          icon={XCircle}
-          accent="rose"
-        />
-      </div>
-
-      {lastRun && (
-        <div className={`mb-5 rounded-lg border px-4 py-3 text-sm ${lastRun.status === 'failed' ? 'border-rose-500/40 bg-rose-500/10 text-rose-300' : 'border-slate-800 bg-slate-900 text-slate-300'}`}>
-          <span className="font-semibold">Engine:</span>{' '}
-          last run #{lastRun.id} ({lastRun.status}) for {lastRun.period_start}
-          {lastRun.period_end !== lastRun.period_start ? ` – ${lastRun.period_end}` : ''}, started {fmtDate(lastRun.started_at)}
-          {lastRun.finished_at ? `, finished ${fmtDate(lastRun.finished_at)}` : ''} · {lastRun.entries_written} entries written.
-          {lastRun.error && <span className="block text-xs">{lastRun.error}</span>}
-          <span className="block text-xs text-slate-500">
-            {summary.auto_approve_days
-              ? `Pending entries auto-approve after ${summary.auto_approve_days} days unless a fraud flag is open.`
-              : 'Auto-approval is off — every entry needs a decision here.'}
-          </span>
+      <div className="space-y-3 sm:space-y-4">
+        <div className="grid grid-cols-2 gap-2 sm:hidden">
+          <Button variant="secondary" icon={Download} className="py-2.5" onClick={exportCsv}>Export CSV</Button>
+          <Button variant="secondary" icon={PlayCircle} className="py-2.5" busy={busy} onClick={runEngine}>Run now</Button>
+          {status === 'pending' && rows.length > 0 && (
+            <Button variant="success" icon={BadgeCheck} className="col-span-2 py-2.5" busy={busy} onClick={approveAllFiltered}>
+              Approve all ({data?.total ?? 0})
+            </Button>
+          )}
         </div>
-      )}
+        <SummaryStrip cells={cells} cols="sm:grid-cols-3 xl:grid-cols-6" />
 
-      <div className="mb-4 flex flex-wrap gap-2">
-        {STATUS_TABS.map(([key, text]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => { setStatus(key); setSelectedIds([]); }}
-            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${status === key ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
-          >
-            {text}
-            {key === 'pending' && summary?.pending_count ? ` (${summary.pending_count})` : ''}
-          </button>
-        ))}
-      </div>
-
-      <div className="mb-4 grid gap-3 rounded-lg border border-slate-800 bg-slate-900 p-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Field label="Search affiliate / entry id">
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Name, code, email or #id" />
-        </Field>
-        <Field label="Type">
-          <Select value={type} onChange={(e) => setType(e.target.value)}>
-            {TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-          </Select>
-        </Field>
-        <Field label="Period from">
-          <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-        </Field>
-        <Field label="Period to">
-          <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-        </Field>
-      </div>
-
-      {selectedIds.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-700 bg-slate-800/50 px-4 py-3">
-          <span className="text-sm font-medium text-slate-300">{selectedIds.length} selected</span>
-          <div className="flex gap-2">
-            {selectedPending.length > 0 && (
-              <>
-                <Button variant="success" size="sm" busy={busy} onClick={() => approveRows(selectedPending.map((r) => r.id))}>
-                  Approve {selectedPending.length}
-                </Button>
-                <Button variant="danger" size="sm" busy={busy} onClick={() => setReasonFor({ mode: 'reject', rows: selectedPending })}>
-                  Reject {selectedPending.length}
-                </Button>
-              </>
+        {/* Commission engine: the last run at a glance */}
+        {lastRun && (
+          <div className={`overflow-hidden rounded-xl border ${runFailed ? 'border-rose-500/40 bg-rose-500/[0.06]' : 'border-slate-800 bg-slate-900'}`}>
+            <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ring-1 ring-inset ${runFailed ? 'bg-rose-500/10 text-rose-400 ring-rose-500/20' : 'bg-indigo-500/10 text-indigo-400 ring-indigo-500/20'}`}>
+                <Cpu className="h-4 w-4" />
+              </span>
+              <p className="flex min-w-0 flex-1 flex-wrap items-center gap-2 font-semibold text-white">
+                Commission engine · run #{lastRun.id}
+                <StatusBadge status={lastRun.status} />
+              </p>
+            </div>
+            <dl className="grid grid-cols-2 gap-px border-t border-slate-800 bg-slate-800 sm:grid-cols-3 xl:grid-cols-6">
+              {[
+                ['Period', `${lastRun.period_start}${lastRun.period_end !== lastRun.period_start ? ` – ${lastRun.period_end}` : ''}`],
+                ['Started', fmtDate(lastRun.started_at)],
+                ['Finished', lastRun.finished_at ? fmtDate(lastRun.finished_at) : '—'],
+                ['Entries written', num(lastRun.entries_written)],
+                ['Oldest pending', summary?.oldest_pending || 'Nothing waiting'],
+                ['Auto-approve', summary?.auto_approve_days ? `After ${summary.auto_approve_days} days` : 'Off'],
+              ].map(([label, value]) => (
+                <div key={label} className="min-w-0 bg-slate-900 px-4 py-2.5">
+                  <dt className="truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</dt>
+                  <dd className="mt-0.5 break-words text-sm font-medium text-slate-200">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            {lastRun.error && (
+              <p className="break-words border-t border-rose-500/30 px-4 py-2 text-xs text-rose-300">{lastRun.error}</p>
             )}
-            {selectedApproved.length > 0 && (
-              <Button variant="secondary" size="sm" busy={busy} onClick={() => setReasonFor({ mode: 'clawback', rows: selectedApproved })}>
-                Claw back {selectedApproved.length}
+          </div>
+        )}
+
+        {/* Status chips + filters in one toolbar */}
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900 p-2">
+          <StatusChips
+            value={status}
+            onChange={(key) => { setStatus(key); setSelectedIds([]); }}
+            items={STATUS_TABS.map(([key, text]) => ({ key, label: text, count: tabCount[key] || undefined }))}
+          />
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Affiliate name, code, email or #id" style={{ paddingLeft: '2.5rem' }} aria-label="Search affiliate or entry id" />
+            </div>
+            <Select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type" className="lg:w-44 lg:flex-none">
+              {TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </Select>
+            <DateRangeInput
+              label="Period"
+              from={from}
+              to={to}
+              fromMax={to || undefined}
+              toMin={from || undefined}
+              onFromChange={(e) => setFrom(e.target.value)}
+              onToChange={(e) => setTo(e.target.value)}
+            />
+            {(q || type !== 'all' || from || to) && (
+              <Button variant="secondary" icon={X} onClick={() => { setQ(''); setType('all'); setFrom(''); setTo(''); }} className="h-[42px] justify-center lg:flex-none">
+                Clear
               </Button>
             )}
           </div>
         </div>
-      )}
 
-      <DataTable
-        columns={columns}
-        rows={rows}
-        loading={loading}
-        noun="entry"
-        pageSize={25}
-        emptyIcon={BadgeCheck}
-        emptyMessage={status === 'pending' ? 'Nothing waiting for approval' : 'No entries match these filters'}
-        emptyHint="Entries appear here after each commission run."
-        selectable
-        selectedIds={selectedIds}
-        onSelectionChange={setSelectedIds}
-      />
-      {data && data.total > rows.length && (
-        <p className="mt-2 text-xs text-slate-500">Showing the first {rows.length} of {data.total}. Narrow the filters or export to see everything.</p>
-      )}
+        {selectedIds.length > 0 && (
+          <div className="sticky top-2 z-20 flex flex-col gap-3 rounded-xl border border-indigo-500/40 bg-slate-900/95 p-3 shadow-xl shadow-black/40 backdrop-blur sm:flex-row sm:items-center sm:justify-between sm:px-4">
+            <div className="flex items-center gap-2 text-sm">
+              <span className="grid h-7 min-w-[1.75rem] place-items-center rounded-full bg-indigo-600 px-2 text-xs font-bold tabular-nums text-white">
+                {selectedIds.length}
+              </span>
+              <span className="font-medium text-slate-200">selected</span>
+              <button type="button" onClick={() => setSelectedIds([])} className="ml-1 text-xs font-semibold text-slate-400 hover:text-white">Clear</button>
+            </div>
+            <div className="grid auto-cols-fr grid-flow-col gap-2 sm:flex">
+              {selectedPending.length > 0 && (
+                <>
+                  <Button variant="success" size="sm" icon={Check} busy={busy} className="py-2" onClick={() => approveRows(selectedPending.map((r) => r.id))}>
+                    Approve {selectedPending.length}
+                  </Button>
+                  <Button variant="danger" size="sm" icon={X} busy={busy} className="py-2" onClick={() => setReasonFor({ mode: 'reject', rows: selectedPending })}>
+                    Reject {selectedPending.length}
+                  </Button>
+                </>
+              )}
+              {selectedApproved.length > 0 && (
+                <Button variant="secondary" size="sm" icon={RotateCcw} busy={busy} className="py-2" onClick={() => setReasonFor({ mode: 'clawback', rows: selectedApproved })}>
+                  Claw back {selectedApproved.length}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!loading && rows.length === 0 ? (
+          <TabEmpty
+            icon={BadgeCheck}
+            title={status === 'pending' ? 'Nothing waiting for approval' : 'No entries match these filters'}
+          />
+        ) : (
+          <DataTable
+            stickyHeader
+            columns={columns}
+            rows={rows}
+            loading={loading}
+            mobileCard={mobileCard}
+            onRowClick={(r) => r.affiliate_id && router.push(`/affiliates/${r.affiliate_id}`)}
+            noun="entry"
+            pageSize={25}
+            emptyIcon={BadgeCheck}
+            emptyMessage={status === 'pending' ? 'Nothing waiting for approval' : 'No entries match these filters'}
+            emptyHint="Entries appear here after each commission run."
+            selectable
+            selectedIds={selectedIds}
+            onSelectionChange={setSelectedIds}
+          />
+        )}
+        {data && data.total > rows.length && (
+          <p className="text-xs text-slate-500">Showing the first {rows.length} of {data.total}. Narrow the filters or export to see everything.</p>
+        )}
+      </div>
 
       <Modal
         open={!!reasonFor}
@@ -398,9 +509,19 @@ export default function CommissionApprovalsPage() {
       >
         {reasonFor && (
           <form onSubmit={submitReason} className="space-y-4">
-            <p className="text-sm text-slate-300">
-              {reasonFor.rows.length} entr{reasonFor.rows.length === 1 ? 'y' : 'ies'} totalling{' '}
-              {inr(reasonFor.rows.reduce((sum, r) => sum + Number(r.amount || 0), 0))}.{' '}
+            <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-800 bg-slate-800">
+              <div className="bg-slate-950/60 px-3 py-2.5">
+                <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Entries</dt>
+                <dd className="mt-0.5 text-lg font-bold tabular-nums text-white">{reasonFor.rows.length}</dd>
+              </div>
+              <div className="bg-slate-950/60 px-3 py-2.5">
+                <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Total</dt>
+                <dd className="mt-0.5 text-lg font-bold tabular-nums text-rose-300">
+                  {inr(reasonFor.rows.reduce((sum, r) => sum + Number(r.amount || 0), 0))}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-sm text-slate-400">
               {reasonFor.mode === 'clawback'
                 ? 'A compensating negative entry is written for each; the originals are kept for the record.'
                 : 'Rejected entries never reach the affiliate’s balance, and later engine runs leave them alone.'}
@@ -409,7 +530,7 @@ export default function CommissionApprovalsPage() {
               <Textarea value={reason} onChange={(e) => setReason(e.target.value)} required disabled={busy}
                 placeholder="e.g. Duplicate account, bonus abuse" />
             </Field>
-            <div className="flex justify-end gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
               <Button type="button" variant="secondary" onClick={() => setReasonFor(null)} disabled={busy}>Cancel</Button>
               <Button type="submit" variant="danger" busy={busy}>
                 {reasonFor.mode === 'clawback' ? 'Claw back' : 'Reject'}
@@ -425,16 +546,16 @@ export default function CommissionApprovalsPage() {
       >
         {editing && (
           <form onSubmit={submitEdit} className="space-y-4">
-            <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm">
-              <p className="font-medium text-white">
-                {editing.affiliate_name}
-                <span className="text-slate-500"> · {TYPE_LABEL[editing.entry_type] || editing.entry_type} · {editing.period_start}</span>
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                {editing.base_label}
-                {editing.rate ? ` × ${editing.rate}%` : ''} · current amount{' '}
-                <span className="font-semibold text-slate-200">{inr(editing.amount)}</span>
-              </p>
+            <div className="rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-1">
+              <dl>
+                <Row label="Affiliate">{editing.affiliate_name}</Row>
+                <Row label="Type">{TYPE_LABEL[editing.entry_type] || editing.entry_type}</Row>
+                <Row label="Period">{editing.period_start}</Row>
+                <Row label="Base">
+                  <span className="break-words">{editing.base_label}{editing.rate ? ` × ${editing.rate}%` : ''}</span>
+                </Row>
+                <Row label="Current amount"><span className="font-bold text-emerald-400">{inr(editing.amount)}</span></Row>
+              </dl>
             </div>
             <Field label="New amount (₹)">
               <Input
@@ -462,7 +583,7 @@ export default function CommissionApprovalsPage() {
                 ? 'This entry is approved, so the affiliate’s withdrawable balance changes straight away.'
                 : 'The entry stays pending. Later commission runs keep your amount instead of recalculating it.'}
             </p>
-            <div className="flex justify-end gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
               <Button type="button" variant="secondary" onClick={() => setEditing(null)} disabled={busy}>Cancel</Button>
               <Button type="submit" busy={busy}>Save amount</Button>
             </div>

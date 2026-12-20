@@ -81,20 +81,19 @@ cp .env.example .env
 python manage.py runserver 0.0.0.0:5000
 ```
 
-Schema lives in `database/init.sql` (no Django migrations). After pulling a
-build that adds columns, run the idempotent repair before restarting, or the
-affected screens return a schema error:
+For a fresh empty database, load `database/init.sql` (schema only) once, then
+the starting rows in `database/seed/*.sql` in file-name order. For an existing
+database, use the versioned migrations:
 
 ```bash
-python manage.py ensure_payment_method_columns   # Cashier → Payment Methods columns
-python manage.py ensure_bonus_claim_columns      # Bonus claim conditions (min balance / wagering / deposits)
-python manage.py ensure_bonus_affiliate_rule     # Bonus affiliate include/exclude rule
-python manage.py ensure_affiliate_qualification_columns  # Affiliate min deposit / redeposits / window
+python manage.py migrate core --plan
+python manage.py rehearse_migrations   # try pending migrations on a copy of the database first
+python manage.py migrate core
 ```
 
-Fresh installs get the full schema (including single-session and blocked-IP
-columns) from `database/init.sql` alone; the ensure commands are only for
-databases that already exist and are behind the current build.
+The first migration validates the legacy column names and records the baseline.
+The SQL dump contains table drops. Use the [database guide](../Readme.md#database)
+for the existing-database upgrade and the workflow for future model changes.
 
 ### File-based audit logs
 
@@ -127,8 +126,9 @@ between releases.
 | `WS /ws` | Live ticker WebSocket |
 
 The external game aggregator integration is documented in **[docs/GAMES.md](docs/GAMES.md)**.
-Import a fresh tenant database with `mysql <tenant_db> < database/init.sql` (schema + seed data: admin, 263 games, settings).
+Import a fresh tenant database with `mysql <tenant_db> < database/init.sql` (schema only), then
+`cat database/seed/*.sql | mysql <tenant_db>` (32 providers, 8 categories, 549 games, the admin login).
 
-## Default credentials (after init.sql import)
+## Default credentials (after the seed import)
 
-- Per-tenant admin (each tenant DB): `superadmin` / `Admin@123`
+- Admin: `admin@mw2026.com`, same password as production (the seed keeps its hash)

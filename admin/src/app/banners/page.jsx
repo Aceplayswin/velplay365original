@@ -9,11 +9,13 @@ import {
   StatusBadge,
   Button,
   Modal,
-  Field,
-  Toggle,
   toast,
   useAdminData,
+  CardDetails,
+  CardAction,
 } from '@/components/admin/AdminShell';
+import { SummaryStrip, StatusChips } from '@/components/admin/DetailUI';
+import { ToggleRow } from '@/components/admin/SettingsUI';
 import {
   CardFormFields,
   cardFieldsFromRow,
@@ -118,41 +120,64 @@ export default function AdminBannersPage() {
     }
   };
 
+  const openNew = () => {
+    setForm(emptyBanner);
+    setEditing('new');
+  };
+
+  const openEdit = (r) => {
+    setForm({
+      ...cardFieldsFromRow(r),
+      sort_order: r.sort_order ?? 0,
+      status: r.status,
+    });
+    setEditing(r.id);
+  };
+
+  // Status chips filter the list on screen; the position number and arrows
+  // still work on the full carousel order.
+  const [status, setStatus] = useState('all');
+  const counts = useMemo(() => {
+    const c = { all: ordered.length, active: 0, draft: 0, linked: 0 };
+    ordered.forEach((b) => {
+      if (b.status === 'active') c.active += 1;
+      else c.draft += 1;
+      if (b.link_url) c.linked += 1;
+    });
+    return c;
+  }, [ordered]);
+  const shown = useMemo(
+    () =>
+      status === 'all'
+        ? ordered
+        : ordered.filter((b) => (status === 'active' ? b.status === 'active' : b.status !== 'active')),
+    [ordered, status],
+  );
+
+  const isBusy = reordering !== null;
+  const posOf = (r) => ordered.findIndex((b) => b.id === r.id);
+
+  const arrowCls =
+    'grid place-items-center rounded-md border border-slate-700 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent';
+
   const columns = [
     {
       key: 'sort_order',
-      label: 'Order',
+      label: '#',
       sortable: false,
       render: (r) => {
-        const index = ordered.findIndex((b) => b.id === r.id);
-        const isBusy = reordering !== null;
+        const index = posOf(r);
         return (
-          <div className="flex items-center gap-2">
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-slate-800 text-xs font-bold text-slate-300">
+          <div className="flex items-center gap-1.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-800 text-xs font-bold text-slate-200">
               {index + 1}
             </span>
-            <div className="flex flex-col gap-0.5">
-              <button
-                type="button"
-                aria-label="Move up"
-                title="Move up"
-                disabled={isBusy || index === 0}
-                onClick={() => move(index, -1)}
-                className="grid h-4 w-6 place-items-center rounded text-slate-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Move down"
-                title="Move down"
-                disabled={isBusy || index === ordered.length - 1}
-                onClick={() => move(index, 1)}
-                className="grid h-4 w-6 place-items-center rounded text-slate-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <button type="button" aria-label="Move up" title="Move up" disabled={isBusy || index === 0} onClick={() => move(index, -1)} className={`${arrowCls} h-8 w-7`}>
+              <ArrowUp className="h-3.5 w-3.5" />
+            </button>
+            <button type="button" aria-label="Move down" title="Move down" disabled={isBusy || index === ordered.length - 1} onClick={() => move(index, 1)} className={`${arrowCls} h-8 w-7`}>
+              <ArrowDown className="h-3.5 w-3.5" />
+            </button>
           </div>
         );
       },
@@ -161,8 +186,8 @@ export default function AdminBannersPage() {
       key: 'image_url',
       label: 'Banner',
       render: (r) => (
-        <div className="flex items-center gap-3">
-          <span className="grid h-11 w-20 shrink-0 place-items-center overflow-hidden rounded-md border border-slate-700 bg-slate-950">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid h-12 w-24 shrink-0 place-items-center overflow-hidden rounded-lg border border-slate-700 bg-slate-950">
             {r.image_url ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={r.image_url} alt="" className="h-full w-full object-cover" />
@@ -171,9 +196,9 @@ export default function AdminBannersPage() {
             )}
           </span>
           <div className="min-w-0">
-            <p className="font-medium text-white">{r.title || <span className="text-slate-500">Untitled</span>}</p>
+            <p className="truncate font-semibold text-white">{r.title || <span className="text-slate-500">Untitled</span>}</p>
             {isSplit(r.layout) && r.description && (
-              <p className="max-w-[260px] truncate text-xs text-slate-500">{r.description}</p>
+              <p className="max-w-[300px] truncate text-xs text-slate-500">{r.description}</p>
             )}
           </div>
         </div>
@@ -189,7 +214,7 @@ export default function AdminBannersPage() {
             href={r.link_url}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex max-w-[220px] items-center gap-1 truncate text-xs text-indigo-300 hover:underline"
+            className="inline-flex min-w-0 max-w-[220px] items-center gap-1 text-xs text-indigo-300 hover:underline"
           >
             <ExternalLink className="h-3 w-3 shrink-0" />
             <span className="truncate">{r.link_url}</span>
@@ -202,57 +227,128 @@ export default function AdminBannersPage() {
       key: 'status',
       label: 'Status',
       render: (r) => <StatusBadge status={r.status} />,
-      filter: 'select',
-      filterOptions: [
-        { value: 'active', label: 'Active' },
-        { value: 'draft', label: 'Draft' },
-      ],
     },
     {
       key: 'actions',
       label: '',
+      sortable: false,
       render: (r) => (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={Pencil}
-            onClick={() => {
-              setForm({
-                ...cardFieldsFromRow(r),
-                sort_order: r.sort_order ?? 0,
-                status: r.status,
-              });
-              setEditing(r.id);
-            }}
-          >
+        <div className="flex justify-end gap-1.5">
+          <Button variant="secondary" size="sm" icon={Pencil} onClick={() => openEdit(r)}>
             Edit
           </Button>
-          <Button variant="secondary" size="sm" icon={Trash2} onClick={() => remove(r.id)}>
-            Delete
-          </Button>
+          <Button variant="secondary" size="sm" icon={Trash2} onClick={() => remove(r.id)} aria-label="Delete" title="Delete" />
         </div>
       ),
     },
   ];
 
+  const addButton = (
+    <Button icon={Plus} onClick={openNew} className="w-full justify-center sm:w-auto">
+      Add banner
+    </Button>
+  );
+
   return (
     <AdminShell
       title="Home Banners"
-      subtitle={`${banners?.length ?? 0} banners · shown in the home hero carousel · use ↑ ↓ to set the order`}
-      actions={<Button icon={Plus} onClick={() => { setForm(emptyBanner); setEditing('new'); }}>Add banner</Button>}
+      subtitle="Home hero carousel"
+      actions={<div className="hidden sm:flex">{addButton}</div>}
     >
-      <DataTable
-        columns={columns}
-        rows={ordered}
-        loading={loading}
-        searchable
-        searchKeys={['title', 'description', 'link_url']}
-        searchPlaceholder="Search banners…"
-        noun="banner"
-        emptyIcon={ImageIcon}
-        emptyMessage="No banners yet. Add one to show it in the home carousel."
-      />
+      <div className="space-y-3 sm:space-y-4">
+        <div className="sm:hidden">{addButton}</div>
+
+        <SummaryStrip
+          cells={[
+            { label: 'Banners', value: counts.all },
+            { label: 'Active', value: counts.active, tone: 'text-emerald-400' },
+            { label: 'Draft', value: counts.draft, tone: 'text-slate-400' },
+            { label: 'Clickable', value: counts.linked, tone: 'text-indigo-300' },
+          ]}
+        />
+
+        <DataTable
+          stickyHeader
+          columns={columns}
+          rows={shown}
+          onRowClick={openEdit}
+          toolbar={
+            <StatusChips
+              value={status}
+              onChange={setStatus}
+              items={[
+                { key: 'all', label: 'All', count: counts.all },
+                { key: 'active', label: 'Active', count: counts.active, dot: 'bg-emerald-400' },
+                { key: 'draft', label: 'Draft', count: counts.draft, dot: 'bg-slate-500' },
+              ]}
+            />
+          }
+          mobileCard={(r) => {
+            const index = posOf(r);
+            return (
+              <>
+                {/* Banner preview, with its carousel position */}
+                <div className="relative -mx-3 -mt-3 mb-3 aspect-[16/7] overflow-hidden rounded-t-xl border-b border-slate-800 bg-slate-950">
+                  {r.image_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={r.image_url} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <span className="grid h-full w-full place-items-center">
+                      <ImageIcon className="h-6 w-6 text-slate-600" />
+                    </span>
+                  )}
+                  <span className="absolute left-2 top-2 grid h-7 min-w-[1.75rem] place-items-center rounded-md bg-slate-950/80 px-1.5 text-xs font-bold text-white ring-1 ring-white/10 backdrop-blur">
+                    {index + 1}
+                  </span>
+                </div>
+
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="break-words text-sm font-semibold text-white">
+                      {r.title || <span className="text-slate-500">Untitled</span>}
+                    </p>
+                    {isSplit(r.layout) && r.description && (
+                      <p className="line-clamp-2 break-words text-xs text-slate-500">{r.description}</p>
+                    )}
+                  </div>
+                  <div className="shrink-0">
+                    <StatusBadge status={r.status} />
+                  </div>
+                </div>
+
+                <CardDetails
+                  items={[
+                    ['Layout', layoutColumn.render(r)],
+                    ['Links to', r.link_url ? <span className="break-all text-indigo-300">{r.link_url}</span> : 'Not clickable'],
+                  ]}
+                />
+
+                <div className="mt-3 grid grid-cols-[auto_auto_1fr_1fr] gap-2">
+                  <button type="button" aria-label="Move up" disabled={isBusy || index === 0} onClick={() => move(index, -1)} className={`${arrowCls} h-9 w-9 rounded-lg`}>
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                  <button type="button" aria-label="Move down" disabled={isBusy || index === ordered.length - 1} onClick={() => move(index, 1)} className={`${arrowCls} h-9 w-9 rounded-lg`}>
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                  <CardAction icon={Pencil} onClick={() => openEdit(r)}>
+                    Edit
+                  </CardAction>
+                  <CardAction icon={Trash2} tone="danger" onClick={() => remove(r.id)}>
+                    Delete
+                  </CardAction>
+                </div>
+              </>
+            );
+          }}
+          loading={loading}
+          searchable
+          searchKeys={['title', 'description', 'link_url']}
+          searchPlaceholder="Search banners…"
+          noun="banner"
+          emptyIcon={ImageIcon}
+          emptyMessage={status === 'all' ? 'No banners yet' : `No ${status} banners`}
+        />
+      </div>
 
       <Modal
         open={!!editing}
@@ -260,31 +356,27 @@ export default function AdminBannersPage() {
         title={editing === 'new' ? 'Add banner' : 'Edit banner'}
         size="lg"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button form="banner-form" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
-          </>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end">
+            <Button variant="secondary" onClick={() => setEditing(null)} className="justify-center">Cancel</Button>
+            <Button form="banner-form" type="submit" disabled={busy} className="justify-center">{busy ? 'Saving…' : 'Save'}</Button>
+          </div>
         }
       >
-        <form id="banner-form" onSubmit={save} className="grid gap-4">
+        <form id="banner-form" onSubmit={save} className="grid min-w-0 gap-4">
           <CardFormFields
             form={form}
             setForm={setForm}
             noun="banner"
             imageId="banner-image"
             imagePlaceholder={isSplit(form.layout) ? 'https://… (e.g. 1200×750)' : 'https://… (wide image, e.g. 1600×600)'}
-            linkLabel="Link URL (optional — leave blank for a non-clickable banner)"
+            linkLabel="Link URL (optional)"
           />
-          <Field label="Visibility">
-            <Toggle
-              checked={form.status === 'active'}
-              onChange={(v) => setForm({ ...form, status: v ? 'active' : 'draft' })}
-              label={form.status === 'active' ? 'Active (visible on site)' : 'Draft (hidden)'}
-            />
-          </Field>
-          <p className="text-xs text-slate-500">
-            Order is set from the banners list with the ↑ ↓ arrows once the banner is saved.
-          </p>
+          <ToggleRow
+            checked={form.status === 'active'}
+            onChange={(v) => setForm({ ...form, status: v ? 'active' : 'draft' })}
+            label={form.status === 'active' ? 'Active (visible on site)' : 'Draft (hidden)'}
+            hint="Set order from the list"
+          />
         </form>
       </Modal>
     </AdminShell>

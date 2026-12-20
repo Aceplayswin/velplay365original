@@ -40,6 +40,13 @@ const CHANNEL_NAME = 'admin-notifications';
 const PREFS_KEY = 'adminNotifPrefs';
 
 export const NOTIFICATION_KINDS = {
+  login_alert: {
+    title: '30-minute login cooldown',
+    singular: 'login alert',
+    plural: 'login alerts',
+    href: '/players/blocked-ip',
+    module: 'blocked_ip',
+  },
   deposit: {
     title: 'New deposit request',
     singular: 'deposit',
@@ -135,6 +142,10 @@ export function describe(entry) {
   }
   const meta = NOTIFICATION_KINDS[entry.kind];
   if (!meta) return { title: 'Notification', body: '', href: null };
+  if (entry.kind === 'login_alert') {
+    const account = entry.accountId ? `account #${entry.accountId}` : 'unrecognized account';
+    return { title: meta.title, body: `20 failed ${entry.realm} logins for ${account}. Last IP: ${entry.ip || 'unknown'}.`, href: meta.href };
+  }
   if (entry.kind === 'deposit' || entry.kind === 'withdrawal') {
     const parts = [money(entry.amount, entry.currency), methodLabel(entry.method), playerText(entry.player)];
     return { title: meta.title, body: parts.filter(Boolean).join(' · '), href: meta.href };
@@ -514,7 +525,7 @@ function onChannelMessage(event) {
  */
 function onAdminWrite(event) {
   const path = event.detail?.path || '';
-  if (!Object.values(NOTIFICATION_KINDS).some((kind) => path.startsWith(kind.api))) return;
+  if (!Object.values(NOTIFICATION_KINDS).some((kind) => kind.api && path.startsWith(kind.api))) return;
   if (isPoller) pollNow();
   else channel?.postMessage({ type: 'poll' });
 }

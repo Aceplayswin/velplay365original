@@ -127,8 +127,8 @@ export function GameOrderPanel({ enabled = true }) {
     <div className="space-y-4">
       {/* Toolbar — stays in view while scrolling a long list */}
       <Card className="sticky top-2 z-20 p-3 shadow-lg shadow-slate-950/40">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+          <div className="relative w-full min-w-0 sm:w-auto sm:min-w-[200px] sm:max-w-xs sm:flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
               value={query}
@@ -141,18 +141,18 @@ export function GameOrderPanel({ enabled = true }) {
             {term ? `${visible.length} of ${total} shown · ` : `${total} games · `}
             Position 1 shows first on the site.
           </p>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="grid grid-cols-2 items-center gap-2 sm:ml-auto sm:flex">
             {dirty && (
               <>
-                <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-300">
+                <span className="col-span-2 rounded-full bg-amber-500/15 px-2.5 py-1 text-center text-xs font-semibold text-amber-300">
                   {changed} moved · unsaved
                 </span>
-                <Button variant="secondary" size="sm" icon={RotateCcw} onClick={discard}>
+                <Button variant="secondary" size="sm" icon={RotateCcw} className="py-2 sm:py-1.5" onClick={discard}>
                   Discard
                 </Button>
               </>
             )}
-            <Button size="sm" icon={Save} busy={busy} disabled={!dirty} onClick={save}>
+            <Button size="sm" icon={Save} busy={busy} disabled={!dirty} className={`py-2 sm:py-1.5 ${dirty ? '' : 'col-span-2'}`} onClick={save}>
               Save order
             </Button>
           </div>
@@ -204,7 +204,7 @@ export function GameOrderPanel({ enabled = true }) {
                     setDragId(null);
                     setDrop(null);
                   }}
-                  className={`group relative flex items-center gap-3 border-b border-slate-800/80 px-3 py-2 transition-colors last:border-b-0 ${
+                  className={`group relative flex items-center gap-2 border-b sm:gap-3 border-slate-800/80 px-3 py-2 transition-colors last:border-b-0 ${
                     dragId === g.id ? 'opacity-40' : moved ? 'bg-indigo-500/[0.06]' : 'hover:bg-slate-800/40'
                   }`}
                 >
@@ -217,7 +217,7 @@ export function GameOrderPanel({ enabled = true }) {
                   )}
 
                   <span
-                    className="cursor-grab text-slate-600 transition group-hover:text-slate-400 active:cursor-grabbing"
+                    className="hidden cursor-grab text-slate-600 transition group-hover:text-slate-400 active:cursor-grabbing sm:inline"
                     title="Drag to reorder"
                   >
                     <GripVertical className="h-4 w-4" />
@@ -250,7 +250,8 @@ export function GameOrderPanel({ enabled = true }) {
                     </span>
                   </span>
 
-                  <span className="flex shrink-0 items-center gap-0.5 opacity-60 transition group-hover:opacity-100">
+                  {/* Phones: 2×2 block so the name keeps its width; desktop: one row, dimmed until hover */}
+                  <span className="grid shrink-0 grid-cols-2 gap-0.5 sm:flex sm:items-center sm:opacity-60 sm:transition sm:group-hover:opacity-100">
                     <IconBtn title="Move to top" icon={ChevronsUp} disabled={index === 0} onClick={() => place(g.id, 0)} />
                     <IconBtn title="Move up" icon={ArrowUp} disabled={v === 0} onClick={() => step(g.id, -1)} />
                     <IconBtn title="Move down" icon={ArrowDown} disabled={v === visible.length - 1} onClick={() => step(g.id, 1)} />
@@ -274,7 +275,7 @@ function IconBtn({ icon: Icon, title, disabled, onClick }) {
       aria-label={title}
       disabled={disabled}
       onClick={onClick}
-      className="grid h-8 w-8 place-items-center rounded-md text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:pointer-events-none disabled:opacity-25"
+      className="grid h-7 w-7 place-items-center rounded-md text-slate-400 sm:h-8 sm:w-8 transition hover:bg-slate-800 hover:text-white disabled:pointer-events-none disabled:opacity-25"
     >
       <Icon className="h-4 w-4" />
     </button>

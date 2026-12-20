@@ -22,7 +22,6 @@ from core.models import (
     Game, GameCategory, GameRound, GameSession, Transaction, User, UserSetting, Wallet,
 )
 from core.services import hash_password, start_admin_session
-from core.test_affiliate_managers import setUpModule as _load_schema
 
 DAY1 = date(2031, 1, 1)
 DAY3 = DAY1 + timedelta(days=2)
@@ -31,10 +30,6 @@ WITHDRAWAL = Transaction.TxType.WITHDRAWAL
 COMPLETED = Transaction.Status.COMPLETED
 PENDING = Transaction.Status.PENDING
 REJECTED = Transaction.Status.REJECTED
-
-
-def setUpModule():
-    _load_schema()
 
 
 def _player(username):

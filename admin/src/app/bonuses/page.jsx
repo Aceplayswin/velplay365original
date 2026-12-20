@@ -577,7 +577,7 @@ export default function AdminBonusesPage() {
           edit or pause campaigns in the live console; totals, claims and grants on this page are demo only.
         </div>
       )}
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:mb-6 sm:gap-3 md:grid-cols-3 xl:grid-cols-5">
         <StatCard label="Campaigns" value={stats?.total ?? '—'} icon={Gift} accent="brand" />
         <StatCard label="Active now" value={stats?.active ?? '—'} icon={Play} accent="emerald" />
         <StatCard label="Total awarded" value={stats ? inr(stats.total_awarded) : '—'} icon={Wallet} accent="sky" />
@@ -590,26 +590,54 @@ export default function AdminBonusesPage() {
         />
       </div>
 
-      <div className="mb-4 flex gap-1 rounded-lg border border-slate-800 bg-slate-900 p-1 w-fit">
+      {/* Section switcher: full width, equal tabs, same look as the cashier
+          status tabs. Counts come from data this page already loads. */}
+      <div
+        role="tablist"
+        aria-label="Bonus sections"
+        className="mb-3 grid w-full grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 sm:mb-4"
+      >
         {[
-          ['campaigns', 'Campaigns'],
-          ['issued', 'Issued bonuses'],
-          ['redemptions', 'Coupon redemptions'],
-        ].map(([key, label]) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            className={`rounded-md px-4 py-1.5 text-sm font-medium transition ${
-              tab === key ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+          ['campaigns', 'Campaigns', 'Campaigns', Gift, bonuses?.length],
+          ['issued', 'Issued bonuses', 'Issued', Send, issued?.length],
+          ['redemptions', 'Coupon redemptions', 'Coupons', Ticket, redemptions?.length],
+        ].map(([key, label, short, Icon, count]) => {
+          const active = tab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(key)}
+              className={`flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm md:justify-between ${
+                active
+                  ? 'bg-indigo-600 text-white shadow-sm shadow-black/30'
+                  : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-200'
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                <Icon className={`hidden h-4 w-4 shrink-0 min-[400px]:block ${active ? 'text-white' : 'text-slate-500'}`} />
+                <span className="truncate sm:hidden">{short}</span>
+                <span className="hidden truncate sm:inline">{label}</span>
+              </span>
+              {count != null && (
+                <span
+                  className={`grid h-5 min-w-[1.25rem] shrink-0 place-items-center rounded-full px-1.5 text-[10px] font-bold tabular-nums sm:text-[11px] ${
+                    active ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {tab === 'campaigns' && (
         <DataTable
+          stickyHeader
           columns={columns}
           rows={bonuses}
           loading={loading}
@@ -623,6 +651,7 @@ export default function AdminBonusesPage() {
       )}
       {tab === 'issued' && (
         <DataTable
+          stickyHeader
           columns={issuedColumns}
           rows={issued}
           loading={issuedLoading}
@@ -636,6 +665,7 @@ export default function AdminBonusesPage() {
       )}
       {tab === 'redemptions' && (
         <DataTable
+          stickyHeader
           columns={redemptionColumns}
           rows={redemptions}
           loading={redemptionsLoading}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Inbox, Check, X, Info } from 'lucide-react';
 import {
   AdminShell,
@@ -12,12 +12,14 @@ import {
   Input,
   Select,
   Textarea,
+  DateRangeInput,
   ErrorState,
   toast,
   fmtDate,
   useAdminData,
 } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
+import { StatusChips } from '@/components/admin/DetailUI';
 import { useNotificationRefresh } from '@/services/adminNotifications';
 
 export default function AffiliateApplicationsPage() {
@@ -38,6 +40,35 @@ export default function AffiliateApplicationsPage() {
   const [busy, setBusy] = useState(false);
 
   const items = data?.records ?? [];
+
+  // Toolbar filters (client-side, same rows): status chips with counts + date
+  // range — replaces the old column filter drawer.
+  const [status, setStatus] = useState('all');
+  const [range, setRange] = useState({ from: '', to: '' });
+  const STATUS_CHIPS = [
+    ['all', 'All'],
+    ['pending', 'Pending', 'bg-amber-400'],
+    ['info_requested', 'Info requested', 'bg-sky-400'],
+    ['approved', 'Approved', 'bg-emerald-400'],
+    ['rejected', 'Rejected', 'bg-rose-400'],
+  ];
+  const inRange = (r) => {
+    const d = r.applied_at ? String(r.applied_at).slice(0, 10) : '';
+    if (range.from && (!d || d < range.from)) return false;
+    if (range.to && (!d || d > range.to)) return false;
+    return true;
+  };
+  const dated = useMemo(() => items.filter(inRange), [items, range]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = useMemo(
+    () => (status === 'all' ? dated : dated.filter((r) => r.status === status)),
+    [dated, status],
+  );
+  const chipItems = STATUS_CHIPS.map(([key, label, dot]) => ({
+    key,
+    label,
+    dot,
+    count: key === 'all' ? dated.length : dated.filter((r) => r.status === key).length,
+  }));
 
   /**
    * Approval is the moment commercial terms are actually decided, so it opens a
@@ -118,6 +149,7 @@ export default function AffiliateApplicationsPage() {
   const columns = [
     {
       key: 'name',
+      sticky: true, // pinned left while the table scrolls sideways
       label: 'Applicant',
       render: (r) => (
         <div>
@@ -142,18 +174,11 @@ export default function AffiliateApplicationsPage() {
           <span className="text-slate-600">Direct</span>
         ),
     },
-    { key: 'applied_at', label: 'Date', render: (r) => fmtDate(r.applied_at), filter: 'date' },
+    { key: 'applied_at', label: 'Date', render: (r) => fmtDate(r.applied_at) },
     {
       key: 'status',
       label: 'Status',
       render: (r) => <StatusBadge status={r.status} />,
-      filter: 'select',
-      filterOptions: [
-        { value: 'pending', label: 'Pending' },
-        { value: 'approved', label: 'Approved' },
-        { value: 'rejected', label: 'Rejected' },
-        { value: 'info_requested', label: 'Info Requested' },
-      ],
     },
     {
       key: 'actions',
@@ -192,16 +217,32 @@ export default function AffiliateApplicationsPage() {
       subtitle={`${data?.summary?.pending ?? 0} pending review`}
     >
       <DataTable
+        stickyHeader
+        mobileCard="auto"
         columns={columns}
-        rows={items}
+        rows={shown}
         loading={loading}
+        toolbar={
+          <>
+            <StatusChips items={chipItems} value={status} onChange={setStatus} />
+            <DateRangeInput
+              label="Date"
+              from={range.from}
+              to={range.to}
+              onFromChange={(e) => setRange((v) => ({ ...v, from: e.target.value }))}
+              onToChange={(e) => setRange((v) => ({ ...v, to: e.target.value }))}
+              fromMax={range.to || undefined}
+              toMin={range.from || undefined}
+            />
+          </>
+        }
         searchable
         searchKeys={['name', 'email', 'company']}
         searchPlaceholder="Search by name, email, company…"
         noun="application"
         pageSize={15}
         emptyIcon={Inbox}
-        emptyMessage="No pending applications"
+        emptyMessage={status === 'all' ? 'No applications' : 'No applications with this status'}
         emptyHint="New affiliate applications will appear here."
       />
 

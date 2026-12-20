@@ -23,14 +23,9 @@ from core.affiliate_services import (attribute_signup, get_program_settings,
 from core.backoffice_models import StaffGroup, StaffGroupPermission
 from core.models import GameRound, Transaction, User, UserSetting
 from core.services import hash_password, start_admin_session
-from core.test_affiliate_managers import setUpModule as _load_schema
 
 API = '/api/v1/admin/affiliates/player-assignments'
 DAY = date(2030, 1, 15)
-
-
-def setUpModule():
-    _load_schema()
 
 
 def at(day: date, hour: int, minute: int = 0):

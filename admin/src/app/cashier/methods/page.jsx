@@ -20,9 +20,10 @@
  * method), and a withdrawal toggle (payouts do not read this table).
  */
 
+import { Smartphone, Landmark, Bitcoin, Wallet, CreditCard, CircleDot, Pencil } from 'lucide-react';
 import CrudPage from '@/components/admin/CrudPage';
-import { StatusBadge } from '@/components/admin/AdminShell';
-import { col } from '@/components/admin/Backoffice';
+import { StatusBadge, CardAction, inr } from '@/components/admin/AdminShell';
+import { MiniGrid } from '@/components/admin/DetailUI';
 
 const TYPE_LABELS = {
   upi: 'UPI',
@@ -32,6 +33,18 @@ const TYPE_LABELS = {
   card: 'Card',
   other: 'Other',
 };
+
+// Icon + tint per method type, for the tile in the name cell and phone card.
+const TYPE_STYLE = {
+  upi: { icon: Smartphone, tone: 'bg-indigo-500/10 text-indigo-300 ring-indigo-500/25' },
+  bank: { icon: Landmark, tone: 'bg-sky-500/10 text-sky-300 ring-sky-500/25' },
+  crypto: { icon: Bitcoin, tone: 'bg-amber-500/10 text-amber-300 ring-amber-500/25' },
+  wallet: { icon: Wallet, tone: 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/25' },
+  card: { icon: CreditCard, tone: 'bg-fuchsia-500/10 text-fuchsia-300 ring-fuchsia-500/25' },
+  other: { icon: CircleDot, tone: 'bg-slate-500/10 text-slate-300 ring-slate-500/25' },
+};
+const typeStyle = (t) => TYPE_STYLE[t] ?? TYPE_STYLE.other;
+const typeLabel = (t) => TYPE_LABELS[t] ?? t ?? '—';
 
 const isType = (...types) => (form) => types.includes(form.method_type);
 
@@ -59,16 +72,43 @@ function destinationSummary(r) {
   }
 }
 
+const limits = (r) =>
+  r.max_amount !== null && r.max_amount !== undefined
+    ? `${inr(r.min_amount)} – ${inr(r.max_amount)}`
+    : `${inr(r.min_amount)}+`;
+
+function TypeTile({ type, size = 'h-9 w-9' }) {
+  const { icon: Icon, tone } = typeStyle(type);
+  return (
+    <span className={`grid ${size} shrink-0 place-items-center rounded-lg ring-1 ring-inset ${tone}`}>
+      <Icon className="h-4 w-4" />
+    </span>
+  );
+}
+
+// Name cell: type tile, name, then code and id underneath.
+function MethodCell({ r }) {
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      <TypeTile type={r.method_type} />
+      <div className="min-w-0">
+        <p className="truncate font-semibold text-white">{r.name}</p>
+        <p className="truncate font-mono text-[11px] text-slate-500">
+          {r.code} · #{r.id}
+        </p>
+      </div>
+    </div>
+  );
+}
+
 const COLUMNS = [
-  col.number('id', 'ID'),
-  col.text('name', 'Name'),
-  col.text('code', 'Code'),
+  { key: 'name', label: 'Method', render: (r) => <MethodCell r={r} /> },
   {
     key: 'method_type',
     label: 'Type',
     render: (r) => (
-      <span className="rounded-md bg-slate-800 px-2 py-0.5 text-xs font-semibold text-slate-200">
-        {TYPE_LABELS[r.method_type] ?? r.method_type ?? '—'}
+      <span className="whitespace-nowrap rounded-md bg-slate-800 px-2 py-0.5 text-xs font-semibold text-slate-200">
+        {typeLabel(r.method_type)}
       </span>
     ),
   },
@@ -76,15 +116,86 @@ const COLUMNS = [
     key: 'destination',
     label: 'Player pays to',
     sortable: false,
-    render: (r) => destinationSummary(r) ?? '—',
+    render: (r) => (
+      <span className="font-mono text-xs text-slate-300">{destinationSummary(r) ?? '—'}</span>
+    ),
   },
-  col.money('min_amount', 'Min'),
+  {
+    key: 'min_amount',
+    label: 'Limits',
+    render: (r) => <span className="whitespace-nowrap tabular-nums">{limits(r)}</span>,
+  },
+  {
+    key: 'sort_order',
+    label: 'Order',
+    align: 'center',
+    render: (r) => <span className="tabular-nums text-slate-400">{r.sort_order ?? 0}</span>,
+  },
   {
     key: 'is_active',
     label: 'Status',
     render: (r) => <StatusBadge status={r.is_active ? 'active' : 'inactive'} />,
   },
 ];
+
+// Phone card: tile + name/code + status, the pay-to line (wraps), then figures.
+function methodCard(r, { openEdit }) {
+  return (
+    <>
+      <div className="flex items-start gap-3">
+        <TypeTile type={r.method_type} size="h-10 w-10" />
+        <div className="min-w-0 flex-1">
+          <p className="break-all font-semibold text-white">{r.name}</p>
+          <p className="break-all font-mono text-[11px] text-slate-500">
+            {r.code} · #{r.id}
+          </p>
+        </div>
+        <div className="shrink-0">
+          <StatusBadge status={r.is_active ? 'active' : 'inactive'} />
+        </div>
+      </div>
+      <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2">
+        <p className="text-[9px] font-semibold uppercase tracking-wider text-slate-500">Player pays to</p>
+        <p className="mt-0.5 break-all font-mono text-xs text-slate-200">{destinationSummary(r) ?? '—'}</p>
+      </div>
+      <MiniGrid
+        cols="grid-cols-3"
+        items={[
+          ['Type', typeLabel(r.method_type)],
+          ['Limits', limits(r)],
+          ['Order', r.sort_order ?? 0],
+        ]}
+      />
+      <div className="mt-3 grid grid-cols-1 gap-2">
+        <CardAction icon={Pencil} onClick={() => openEdit(r)}>
+          Edit
+        </CardAction>
+      </div>
+    </>
+  );
+}
+
+// Label + value only. Active / Hidden count the rows on screen.
+const summary = (rows, total) => {
+  const active = rows.filter((r) => r.is_active).length;
+  const types = new Set(rows.map((r) => r.method_type).filter(Boolean)).size;
+  return [
+    { label: 'Methods', value: total.toLocaleString('en-IN') },
+    { label: 'Active', value: active, tone: 'text-emerald-400' },
+    { label: 'Hidden', value: rows.length - active, tone: 'text-slate-400' },
+    { label: 'Types', value: types },
+  ];
+};
+
+// Status is a server filter (isActive) shown as chips in the table header.
+const STATUS_FILTER = {
+  name: 'isActive',
+  items: [
+    { key: '', label: 'All' },
+    { key: 'true', label: 'Active', dot: 'bg-emerald-400' },
+    { key: 'false', label: 'Hidden', dot: 'bg-slate-500' },
+  ],
+};
 
 const FORM = [
   { name: 'name', label: 'Name', required: true, placeholder: 'e.g. Google Pay, Axis Bank, USDT' },
@@ -93,7 +204,7 @@ const FORM = [
     label: 'Code',
     required: true,
     placeholder: 'e.g. upi, axis-bank, usdt-trc20',
-    hint: 'Unique key; the player site sends it with each deposit.',
+    hint: 'Unique key',
   },
   {
     name: 'method_type',
@@ -106,15 +217,14 @@ const FORM = [
   // What the player sees after picking this method — one block per type.
   {
     type: 'section',
-    label: 'Shown to the player after they choose this method',
-    hint: 'Only the fields for the selected type are shown on the deposit page. Switching type clears the others.',
+    label: 'Shown to the player',
   },
   // UPI: the QR is what most players scan; the ID is the fallback they type.
   { key: 'upi:id', name: 'upi_id', label: 'UPI ID', required: true, placeholder: 'name@bank', showWhen: isType('upi') },
   { key: 'upi:qr', name: 'qr_image_url', label: 'UPI QR code', type: 'image', placeholder: 'https://…/qr.png', showWhen: isType('upi') },
-  { key: 'upi:payee', name: 'account_name', label: 'Payee name', placeholder: 'Velplay365 Pvt Ltd', showWhen: isType('upi') },
+  { key: 'upi:payee', name: 'account_name', label: 'Payee name', placeholder: 'Mahakal World Pvt Ltd', showWhen: isType('upi') },
   // Bank: the receiving account, as the player must enter it in their app.
-  { key: 'bank:holder', name: 'account_name', label: 'Account holder name', required: true, placeholder: 'Velplay365 Pvt Ltd', showWhen: isType('bank') },
+  { key: 'bank:holder', name: 'account_name', label: 'Account holder name', required: true, placeholder: 'Mahakal World Pvt Ltd', showWhen: isType('bank') },
   { key: 'bank:number', name: 'account_number', label: 'Account number', required: true, showWhen: isType('bank') },
   { key: 'bank:ifsc', name: 'ifsc_code', label: 'IFSC code', required: true, placeholder: 'UTIB0001234', showWhen: isType('bank') },
   { key: 'bank:name', name: 'bank_name', label: 'Bank name', placeholder: 'Axis Bank', showWhen: isType('bank') },
@@ -125,7 +235,6 @@ const FORM = [
     name: 'crypto_network',
     label: 'Network',
     placeholder: 'USDT · TRC20',
-    hint: 'Shown next to the address so the player sends on the right chain.',
     showWhen: isType('crypto'),
   },
   {
@@ -161,14 +270,13 @@ const FORM = [
     label: 'Sort order',
     type: 'number',
     default: '0',
-    hint: 'Lower numbers appear first on the deposit page.',
+    hint: 'Lower shows first',
   },
   {
     name: 'is_active',
     label: 'Show on deposit page',
     type: 'toggle',
     default: true,
-    hint: 'Players can pay into this account',
   },
   // This screen only registers accounts players pay INTO, so every row it
   // saves is deposit-capable. Kept as a hidden constant rather than a toggle:
@@ -177,32 +285,25 @@ const FORM = [
   { name: 'supports_deposit', type: 'hidden', value: true },
 ];
 
-const FILTERS = [
-  { name: 'name', label: 'Name' },
-  {
-    name: 'isActive',
-    label: 'Status',
-    type: 'select',
-    options: [
-      { value: '', label: 'All' },
-      { value: 'true', label: 'Active' },
-      { value: 'false', label: 'Inactive' },
-    ],
-  },
-];
+const FILTERS = [{ name: 'name', label: 'Name', placeholder: 'Search by name' }];
 
 export default function PaymentMethodsPage() {
   return (
     <CrudPage
       title="Payment Methods"
-      subtitle="Register a payment method and review the existing list."
+      subtitle="Accounts players pay into"
       path="/api/v1/admin/bo/payment-methods"
       createPath="/api/v1/admin/bo/payment-methods/create"
       filterFields={FILTERS}
       columns={COLUMNS}
       formFields={FORM}
-      tableTitle="Payment Methods List"
+      tableTitle="Payment Methods"
       createLabel="Register payment method"
+      itemLabel="payment method"
+      summary={summary}
+      statusFilter={STATUS_FILTER}
+      mobileCard={methodCard}
+      emptyIcon={CreditCard}
     />
   );
 }

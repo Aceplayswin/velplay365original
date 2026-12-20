@@ -12,10 +12,12 @@ import {
   Field,
   Input,
   Textarea,
-  Toggle,
   toast,
   useAdminData,
+  CardAction,
 } from '@/components/admin/AdminShell';
+import { SummaryStrip, StatusChips } from '@/components/admin/DetailUI';
+import { ToggleRow } from '@/components/admin/SettingsUI';
 
 const emptyFaq = {
   question: '',
@@ -114,41 +116,60 @@ export default function AdminFaqsPage() {
     }
   };
 
+  const openNew = () => {
+    setForm(emptyFaq);
+    setEditing('new');
+  };
+
+  const openEdit = (r) => {
+    setForm({
+      question: r.question || '',
+      answer: r.answer || '',
+      sort_order: r.sort_order ?? 0,
+      status: r.status,
+    });
+    setEditing(r.id);
+  };
+
+  // Status chips filter the list on screen; position and arrows still work on
+  // the full order.
+  const [status, setStatus] = useState('all');
+  const counts = useMemo(() => {
+    const active = ordered.filter((f) => f.status === 'active').length;
+    return { all: ordered.length, active, draft: ordered.length - active };
+  }, [ordered]);
+  const shown = useMemo(
+    () =>
+      status === 'all'
+        ? ordered
+        : ordered.filter((f) => (status === 'active' ? f.status === 'active' : f.status !== 'active')),
+    [ordered, status],
+  );
+
+  const isBusy = reordering !== null;
+  const posOf = (r) => ordered.findIndex((f) => f.id === r.id);
+
+  const arrowCls =
+    'grid place-items-center rounded-md border border-slate-700 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent';
+
   const columns = [
     {
       key: 'sort_order',
-      label: 'Order',
+      label: '#',
       sortable: false,
       render: (r) => {
-        const index = ordered.findIndex((f) => f.id === r.id);
-        const isBusy = reordering !== null;
+        const index = posOf(r);
         return (
-          <div className="flex items-center gap-2">
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-slate-800 text-xs font-bold text-slate-300">
+          <div className="flex items-center gap-1.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-800 text-xs font-bold text-slate-200">
               {index + 1}
             </span>
-            <div className="flex flex-col gap-0.5">
-              <button
-                type="button"
-                aria-label="Move up"
-                title="Move up"
-                disabled={isBusy || index === 0}
-                onClick={() => move(index, -1)}
-                className="grid h-4 w-6 place-items-center rounded text-slate-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                aria-label="Move down"
-                title="Move down"
-                disabled={isBusy || index === ordered.length - 1}
-                onClick={() => move(index, 1)}
-                className="grid h-4 w-6 place-items-center rounded text-slate-400 transition hover:bg-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <button type="button" aria-label="Move up" title="Move up" disabled={isBusy || index === 0} onClick={() => move(index, -1)} className={`${arrowCls} h-8 w-7`}>
+              <ArrowUp className="h-3.5 w-3.5" />
+            </button>
+            <button type="button" aria-label="Move down" title="Move down" disabled={isBusy || index === ordered.length - 1} onClick={() => move(index, 1)} className={`${arrowCls} h-8 w-7`}>
+              <ArrowDown className="h-3.5 w-3.5" />
+            </button>
           </div>
         );
       },
@@ -157,9 +178,14 @@ export default function AdminFaqsPage() {
       key: 'question',
       label: 'Question',
       render: (r) => (
-        <div className="max-w-[520px]">
-          <p className="font-medium text-white">{r.question}</p>
-          <p className="mt-0.5 truncate text-xs text-slate-400">{r.answer}</p>
+        <div className="flex min-w-0 max-w-[640px] items-start gap-3">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-indigo-500/10 text-indigo-300 ring-1 ring-inset ring-indigo-500/20">
+            <HelpCircle className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <p className="font-semibold text-white">{r.question}</p>
+            <p className="mt-0.5 line-clamp-1 text-xs text-slate-400">{r.answer}</p>
+          </div>
         </div>
       ),
     },
@@ -167,58 +193,108 @@ export default function AdminFaqsPage() {
       key: 'status',
       label: 'Status',
       render: (r) => <StatusBadge status={r.status} />,
-      filter: 'select',
-      filterOptions: [
-        { value: 'active', label: 'Active' },
-        { value: 'draft', label: 'Draft' },
-      ],
     },
     {
       key: 'actions',
       label: '',
+      sortable: false,
       render: (r) => (
-        <div className="flex justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={Pencil}
-            onClick={() => {
-              setForm({
-                question: r.question || '',
-                answer: r.answer || '',
-                sort_order: r.sort_order ?? 0,
-                status: r.status,
-              });
-              setEditing(r.id);
-            }}
-          >
+        <div className="flex justify-end gap-1.5">
+          <Button variant="secondary" size="sm" icon={Pencil} onClick={() => openEdit(r)}>
             Edit
           </Button>
-          <Button variant="secondary" size="sm" icon={Trash2} onClick={() => remove(r.id)}>
-            Delete
-          </Button>
+          <Button variant="secondary" size="sm" icon={Trash2} onClick={() => remove(r.id)} aria-label="Delete" title="Delete" />
         </div>
       ),
     },
   ];
 
+  const addButton = (
+    <Button icon={Plus} onClick={openNew} className="w-full justify-center sm:w-auto">
+      Add FAQ
+    </Button>
+  );
+
   return (
     <AdminShell
       title="FAQs"
-      subtitle={`${faqs?.length ?? 0} FAQs · shown in the "Frequently asked questions" section on every site theme · use ↑ ↓ to set the order`}
-      actions={<Button icon={Plus} onClick={() => { setForm(emptyFaq); setEditing('new'); }}>Add FAQ</Button>}
+      subtitle="Frequently asked questions on the site"
+      actions={<div className="hidden sm:flex">{addButton}</div>}
     >
-      <DataTable
-        columns={columns}
-        rows={ordered}
-        loading={loading}
-        searchable
-        searchKeys={['question', 'answer']}
-        searchPlaceholder="Search FAQs…"
-        noun="FAQ"
-        emptyIcon={HelpCircle}
-        emptyMessage="No FAQs yet. Add one to show it on the site."
-      />
+      <div className="space-y-3 sm:space-y-4">
+        <div className="sm:hidden">{addButton}</div>
+
+        <SummaryStrip
+          cols="grid-cols-3"
+          cells={[
+            { label: 'FAQs', value: counts.all },
+            { label: 'Active', value: counts.active, tone: 'text-emerald-400' },
+            { label: 'Draft', value: counts.draft, tone: 'text-slate-400' },
+          ]}
+        />
+
+        <DataTable
+          stickyHeader
+          columns={columns}
+          rows={shown}
+          onRowClick={openEdit}
+          toolbar={
+            <StatusChips
+              value={status}
+              onChange={setStatus}
+              items={[
+                { key: 'all', label: 'All', count: counts.all },
+                { key: 'active', label: 'Active', count: counts.active, dot: 'bg-emerald-400' },
+                { key: 'draft', label: 'Draft', count: counts.draft, dot: 'bg-slate-500' },
+              ]}
+            />
+          }
+          mobileCard={(r) => {
+            const index = posOf(r);
+            return (
+              <>
+                <div className="flex items-start gap-3">
+                  <span className="grid h-7 min-w-[1.75rem] shrink-0 place-items-center rounded-md bg-slate-800 px-1.5 text-xs font-bold text-slate-300">
+                    {index + 1}
+                  </span>
+                  <p className="min-w-0 flex-1 break-words text-sm font-semibold leading-snug text-white">{r.question}</p>
+                  <div className="shrink-0">
+                    <StatusBadge status={r.status} />
+                  </div>
+                </div>
+
+                {r.answer && (
+                  <p className="mt-2 line-clamp-3 break-words rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs leading-relaxed text-slate-400">
+                    {r.answer}
+                  </p>
+                )}
+
+                <div className="mt-3 grid grid-cols-[auto_auto_1fr_1fr] gap-2">
+                  <button type="button" aria-label="Move up" disabled={isBusy || index === 0} onClick={() => move(index, -1)} className={`${arrowCls} h-9 w-9 rounded-lg`}>
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                  <button type="button" aria-label="Move down" disabled={isBusy || index === ordered.length - 1} onClick={() => move(index, 1)} className={`${arrowCls} h-9 w-9 rounded-lg`}>
+                    <ArrowDown className="h-4 w-4" />
+                  </button>
+                  <CardAction icon={Pencil} onClick={() => openEdit(r)}>
+                    Edit
+                  </CardAction>
+                  <CardAction icon={Trash2} tone="danger" onClick={() => remove(r.id)}>
+                    Delete
+                  </CardAction>
+                </div>
+              </>
+            );
+          }}
+          loading={loading}
+          searchable
+          searchKeys={['question', 'answer']}
+          searchPlaceholder="Search FAQs…"
+          noun="FAQ"
+          emptyIcon={HelpCircle}
+          emptyMessage={status === 'all' ? 'No FAQs yet' : `No ${status} FAQs`}
+        />
+      </div>
 
       <Modal
         open={!!editing}
@@ -226,14 +302,14 @@ export default function AdminFaqsPage() {
         title={editing === 'new' ? 'Add FAQ' : 'Edit FAQ'}
         size="lg"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setEditing(null)}>Cancel</Button>
-            <Button form="faq-form" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
-          </>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end">
+            <Button variant="secondary" onClick={() => setEditing(null)} className="justify-center">Cancel</Button>
+            <Button form="faq-form" type="submit" disabled={busy} className="justify-center">{busy ? 'Saving…' : 'Save'}</Button>
+          </div>
         }
       >
-        <form id="faq-form" onSubmit={save} className="grid gap-4">
-          <Field label="Question">
+        <form id="faq-form" onSubmit={save} className="grid min-w-0 gap-4">
+          <Field label="Question" hint={`${form.question.length}/300`}>
             <Input
               value={form.question}
               onChange={(e) => setForm({ ...form, question: e.target.value })}
@@ -243,22 +319,18 @@ export default function AdminFaqsPage() {
           </Field>
           <Field label="Answer">
             <Textarea
-              rows={5}
+              rows={6}
               value={form.answer}
               onChange={(e) => setForm({ ...form, answer: e.target.value })}
-              placeholder="Write the answer shown when the question is expanded…"
+              placeholder="Answer shown when expanded…"
             />
           </Field>
-          <Field label="Visibility">
-            <Toggle
-              checked={form.status === 'active'}
-              onChange={(v) => setForm({ ...form, status: v ? 'active' : 'draft' })}
-              label={form.status === 'active' ? 'Active (visible on site)' : 'Draft (hidden)'}
-            />
-          </Field>
-          <p className="text-xs text-slate-500">
-            Order is set from the FAQs list with the ↑ ↓ arrows once the FAQ is saved.
-          </p>
+          <ToggleRow
+            checked={form.status === 'active'}
+            onChange={(v) => setForm({ ...form, status: v ? 'active' : 'draft' })}
+            label={form.status === 'active' ? 'Active (visible on site)' : 'Draft (hidden)'}
+            hint="Set order from the list"
+          />
         </form>
       </Modal>
     </AdminShell>

@@ -13,9 +13,8 @@ Two rules make that re-export safe and must not be broken:
 * every model declares ``app_label = 'core'`` explicitly, since Django cannot
   infer it from a module that is not the app's ``models`` module.
 
-Tables come from ``database/init.sql``
-(migrations are disabled product-wide via ``MIGRATION_MODULES``), so field
-definitions here describe existing columns rather than create them.
+The initial migration adopts the legacy MySQL tables. Subsequent model
+changes use versioned migrations in ``core/migrations``.
 """
 
 from django.db import models

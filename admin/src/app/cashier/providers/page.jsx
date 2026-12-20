@@ -32,6 +32,14 @@ const COLUMNS = [
   },
 ];
 
+// Summary strip: label + value only (counts over the rows on screen).
+const summary = (rows, total) => [
+  { label: 'Providers', value: total.toLocaleString('en-IN') },
+  { label: 'Active', value: rows.filter((r) => r.is_active).length, tone: 'text-emerald-400' },
+  { label: 'Deposit', value: rows.filter((r) => r.supports_deposit).length },
+  { label: 'Withdrawal', value: rows.filter((r) => r.supports_withdrawal).length },
+];
+
 const FORM = [
   { name: 'name', label: 'Name', required: true },
   { name: 'code', label: 'Code', required: true },
@@ -48,14 +56,16 @@ export default function PaymentProvidersPage() {
   return (
     <CrudPage
       title="Payment Providers"
-      subtitle="Register a payment provider and review the existing list."
+      subtitle="Payment gateways"
       path="/api/v1/admin/bo/payment-providers"
       createPath="/api/v1/admin/bo/payment-providers/create"
-      filterFields={[{ name: 'name', label: 'Name' }]}
+      filterFields={[{ name: 'name', label: 'Name', placeholder: 'Search by name' }]}
       columns={COLUMNS}
       formFields={FORM}
-      tableTitle="Payment Provider List"
+      tableTitle="Payment Providers"
       createLabel="Register provider"
+      itemLabel="provider"
+      summary={summary}
     />
   );
 }

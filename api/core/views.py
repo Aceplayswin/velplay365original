@@ -12,6 +12,8 @@ from django.http import (
 )
 from django.db.utils import OperationalError, ProgrammingError
 from django.views.decorators.csrf import csrf_exempt
+
+from core.login_protection import login_challenges
 from django.views.decorators.http import require_http_methods
 
 from core import (
@@ -311,11 +313,12 @@ def demo_session(request):
 
 @csrf_exempt
 @require_http_methods(['POST'])
+@login_challenges
 def login(request):
     try:
         enforce_ip(request)
         body = _json_body(request)
-        result = services.login_user(body['phone'], body['password'])
+        result = services.login_user(body['phone'], body['password'], request=request)
         # A demo account's sign-in trail belongs with the account, in demo.
         with use_db(DEMO_DB_ALIAS if result.get('demo') else get_current_db()):
             record_login(request, user_id=result.get('userId'))
@@ -930,10 +933,11 @@ def geo_detect(request):
 # --- Admin ---
 @csrf_exempt
 @require_http_methods(['POST'])
+@login_challenges
 def admin_login(request):
     try:
         body = _json_body(request)
-        result = services.login_admin(body['username'], body['password'])
+        result = services.login_admin(body['username'], body['password'], request=request)
         record_login(request, admin_id=result.get('adminId'))
         return JsonResponse(result)
     except (KeyError, json.JSONDecodeError) as e:
@@ -1989,18 +1993,17 @@ def ai_chat(request):
     return JsonResponse(data)
 
 
-# --- Admin: whole-database export -------------------------------------------
-# The Reports screen lists every table and pre-joined combination here, and can
-# download any of them as CSV or XLSX, or the entire database as a ZIP of CSVs.
+# --- Admin: raw table export ------------------------------------------------
+# The Reports screen lists every table here, and can download any of them as
+# CSV or XLSX.
 
 @require_auth(['admin'])
 @require_http_methods(['GET'])
 def admin_data_catalog(request):
-    """Every exportable table and combination, with row counts."""
+    """Every exportable table, with row counts."""
     from core import data_export
     return JsonResponse({
         'tables': data_export.list_tables(),
-        'combos': data_export.list_combos(),
     })
 
 
@@ -2112,19 +2115,6 @@ def admin_data_table_preview(request, key):
 
 @require_auth(['admin'])
 @require_http_methods(['GET'])
-def admin_data_combo_preview(request, key):
-    """One page of a pre-joined combination as JSON."""
-    from core import data_export
-    offset, limit = _preview_window(request)
-    try:
-        header, rows = data_export.build_combo(key, limit=offset + limit + 1)
-    except ValueError as e:
-        return _error_response(e, 404)
-    return _preview_response(header, rows, offset, limit)
-
-
-@require_auth(['admin'])
-@require_http_methods(['GET'])
 def admin_data_table_export(request, key):
     """One table as CSV or XLSX, foreign keys resolved to readable columns."""
     from core import data_export
@@ -2139,61 +2129,3 @@ def admin_data_table_export(request, key):
     if fmt == 'xlsx':
         return _xlsx_response(name, [(key.split('.')[-1], header, rows)])
     return _csv_response(name, header, rows)
-
-
-@require_auth(['admin'])
-@require_http_methods(['GET'])
-def admin_data_combo_export(request, key):
-    """One pre-joined combination as CSV or XLSX."""
-    from core import data_export
-    fmt = (request.GET.get('format') or 'csv').lower()
-    limit = _export_limit(request)
-    try:
-        header, rows = data_export.build_combo(key, limit=limit)
-    except ValueError as e:
-        return _error_response(e, 404)
-
-    name = f'{key}-{data_export.export_stamp()}'
-    if fmt == 'xlsx':
-        return _xlsx_response(name, [(key, header, rows)])
-    return _csv_response(name, header, rows)
-
-
-@require_auth(['admin'])
-@require_http_methods(['GET'])
-def admin_data_full_export(request):
-    """The whole database: a ZIP of one CSV per table, or a single workbook.
-
-    Built in memory rather than streamed — a ZIP central directory and an XLSX
-    package are both written last, so neither can be produced incrementally.
-    """
-    from core import data_export
-    fmt = (request.GET.get('format') or 'zip').lower()
-    limit = _export_limit(request)
-    # An explicit table list narrows the dump; otherwise take everything.
-    requested = [k for k in (request.GET.get('tables') or '').split(',') if k.strip()]
-    keys = requested or data_export.all_table_keys()
-    stamp = data_export.export_stamp()
-
-    if fmt == 'xlsx':
-        sheets = []
-        for key in keys:
-            try:
-                header, rows = data_export.build_table(key, limit=limit)
-            except Exception:
-                continue
-            sheets.append((key.split('.')[-1], header, rows))
-        return _xlsx_response(f'database-{stamp}', sheets)
-
-    if fmt == 'sql':
-        # Streamed: a SQL dump is plain text written table by table.
-        response = StreamingHttpResponse(
-            data_export.stream_sql(keys, limit=limit), content_type='application/sql'
-        )
-        response['Content-Disposition'] = f'attachment; filename="database-{stamp}.sql"'
-        return response
-
-    payload = data_export.build_zip(keys, limit=limit)
-    response = HttpResponse(payload, content_type='application/zip')
-    response['Content-Disposition'] = f'attachment; filename="database-{stamp}.zip"'
-    return response

@@ -18,6 +18,8 @@ from functools import wraps
 from django.db import DatabaseError
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+
+from core.login_protection import login_challenges
 from django.views.decorators.http import require_http_methods
 
 from core import affiliate_manager_services as svc
@@ -97,11 +99,12 @@ def require_grant(**by_method):
 
 @csrf_exempt
 @require_http_methods(['POST'])
+@login_challenges
 def login(request):
     try:
         ip = enforce_ip(request)
         body = _json_body(request)
-        return JsonResponse(svc.login(body.get('loginId'), body.get('password'), ip=ip))
+        return JsonResponse(svc.login(body.get('loginId'), body.get('password'), ip=ip, request=request))
     except IpBlocked as exc:
         return _error(exc, 403)
     except json.JSONDecodeError as exc:

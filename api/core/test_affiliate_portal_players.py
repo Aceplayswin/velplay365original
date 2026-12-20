@@ -26,7 +26,6 @@ from core.affiliate_models import Affiliate, AffiliateReferral
 from core.affiliate_services import save_program_settings
 from core.auth_jwt import sign_token
 from core.models import Game, GameProvider, GameRound, Transaction, User
-from core.test_affiliate_managers import setUpModule as _load_schema
 
 PORTAL = '/api/v1/affiliate'
 COMPLETED = Transaction.Status.COMPLETED
@@ -43,10 +42,6 @@ CSV_HEADER = [
     'Deposits', 'Withdrawals', 'Stakes', 'Winnings', 'Earned', 'Pending',
     'Qualification', 'Progress %', 'Deposits needed', 'Days left', 'Lifecycle',
 ]
-
-
-def setUpModule():
-    _load_schema()
 
 
 class Base(TestCase):

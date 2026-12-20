@@ -21,10 +21,19 @@
  *   key: React key for when the same `name` appears under several showWhen
  *     branches with different labels; only one branch is visible at a time, so
  *     they still share a single form value.
+ *
+ * Optional layout props (UI only — fetching and saving are unchanged):
+ *   summary(rows, total) → SummaryStrip cells; default Total / Active / Inactive
+ *     (Active / Inactive count the rows on screen, from the status column).
+ *   statusFilter: { name, items: [{ key, label, dot? }] } → StatusChips in the
+ *     table header that set one server filter directly (key '' = all).
+ *   mobileCard(row, { openEdit }) → custom phone card (default: built from columns).
+ *   itemLabel: singular noun for the edit modal title ("payment method").
+ *   Clicking a row opens Edit.
  */
 
 import { useMemo, useState } from 'react';
-import { PlusCircle, Pencil } from 'lucide-react';
+import { PlusCircle, Pencil, Inbox } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
 import {
   AdminShell,
@@ -36,6 +45,8 @@ import {
   Textarea,
   Toggle,
   toast,
+  CardDetails,
+  CardAction,
 } from '@/components/admin/AdminShell';
 import {
   FilterPanel,
@@ -43,10 +54,15 @@ import {
   useBackofficeData,
 } from '@/components/admin/Backoffice';
 import { Modal } from '@/components/admin/AdminShell';
+import { SummaryStrip, StatusChips } from '@/components/admin/DetailUI';
+import { ToggleRow } from '@/components/admin/SettingsUI';
 
 const isInput = (f) => f.type !== 'section' && f.type !== 'hidden';
 const isHidden = (f) => f.type === 'hidden';
 const isVisible = (f, form) => (typeof f.showWhen === 'function' ? f.showWhen(form) : true);
+// Literal class names so Tailwind keeps them.
+// 3 cells use 3 columns on phones too, so no cell is left alone on a row.
+const SUMMARY_COLS = { 1: 'grid-cols-1', 2: 'sm:grid-cols-2', 3: 'grid-cols-3', 4: 'sm:grid-cols-4' };
 const fieldKey = (f) => f.key ?? f.name ?? `section-${f.label}`;
 
 export default function CrudPage({
@@ -61,6 +77,11 @@ export default function CrudPage({
   createLabel = 'Add new',
   toRow,
   pageSize = 25,
+  summary,
+  statusFilter,
+  mobileCard: customCard,
+  itemLabel,
+  emptyIcon = Inbox,
 }) {
   const blankFilters = useMemo(
     () => filterFields.reduce((a, f) => ({ ...a, [f.name]: '' }), {}),
@@ -143,11 +164,20 @@ export default function CrudPage({
     }
   };
 
+  // Status filter chips write straight into the applied filters (no Search
+  // click needed); the draft follows so Clear / Search stay in step.
+  const setStatus = (key) => {
+    setPage(0);
+    setDraft((d) => ({ ...d, [statusFilter.name]: key }));
+    setApplied((a) => ({ ...a, [statusFilter.name]: key }));
+  };
+
   const allColumns = [
     ...columns,
     {
       key: 'actions',
       label: '',
+      sortable: false,
       render: (r) => (
         <div className="flex justify-end">
           <Button size="sm" variant="ghost" icon={Pencil} onClick={() => openEdit(r)}>
@@ -158,24 +188,67 @@ export default function CrudPage({
     },
   ];
 
-  const renderField = (f) => {
-    if (isHidden(f) || !isVisible(f, form)) return null;
-    const span = f.full ? 'sm:col-span-2' : '';
+  const rows = data?.rows ?? [];
+  const total = data?.total ?? 0;
 
-    if (f.type === 'section') {
-      return (
-        <div key={fieldKey(f)} className="mt-2 border-t border-slate-800 pt-4 sm:col-span-2">
-          <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">{f.label}</p>
-          {f.hint && <p className="mt-1 text-xs text-slate-500">{f.hint}</p>}
-        </div>
-      );
+  // Phone card: name (or first column) as the heading, the status column as
+  // its badge, every other column in the shared details list, then Edit.
+  const headCol = columns.find((c) => c.key === 'name') ?? columns.find((c) => c.key !== 'id') ?? columns[0];
+  const statusCol = columns.find((c) => ['is_active', 'is_visible', 'status'].includes(c.key));
+  const detailCols = columns.filter((c) => c !== headCol && c !== statusCol && c.label);
+  const show = (c, r) => (c.render ? c.render(r) : r[c.key] ?? '—');
+  const defaultCard = (r) => (
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <p className="min-w-0 break-all text-sm font-semibold text-white">{show(headCol, r)}</p>
+        {statusCol && <div className="shrink-0">{show(statusCol, r)}</div>}
+      </div>
+      <CardDetails items={detailCols.map((c) => [c.label, show(c, r)])} />
+      <div className="mt-3 grid grid-cols-1 gap-2">
+        <CardAction icon={Pencil} onClick={() => openEdit(r)}>
+          Edit
+        </CardAction>
+      </div>
+    </>
+  );
+  const mobileCard = customCard ? (r) => customCard(r, { openEdit }) : defaultCard;
+
+  // Summary strip: label + value only.
+  const activeOnPage = statusCol ? rows.filter((r) => !!r[statusCol.key]).length : null;
+  const summaryCells = summary
+    ? summary(rows, total)
+    : [
+        { label: 'Total', value: total.toLocaleString('en-IN') },
+        ...(statusCol
+          ? [
+              { label: 'Active', value: activeOnPage, tone: 'text-emerald-400' },
+              { label: 'Inactive', value: rows.length - activeOnPage, tone: 'text-slate-400' },
+            ]
+          : []),
+      ];
+
+  /* ---------------------------- modal form ---------------------------- */
+
+  // Split the flat field list into boxes: fields before the first section go
+  // in an untitled box, each section opens a new titled box.
+  const groups = [];
+  formFields.forEach((f) => {
+    if (f.type === 'section') groups.push({ section: f, fields: [] });
+    else if (!isHidden(f)) {
+      if (!groups.length) groups.push({ section: null, fields: [] });
+      groups[groups.length - 1].fields.push(f);
     }
+  });
+
+  const renderField = (f, stretch = false) => {
+    if (!isVisible(f, form)) return null;
+    const span = f.full || stretch ? 'sm:col-span-2' : '';
 
     if (f.type === 'image') {
       // ImageUploadField renders its own <Field>; wrapping it again would nest
       // two <label>s and break the click target.
       return (
-        <div key={fieldKey(f)} className={span}>
+        <div key={fieldKey(f)} className={`min-w-0 ${span}`}>
           <ImageUploadField
             label={f.label}
             value={form[f.name] ?? ''}
@@ -187,8 +260,26 @@ export default function CrudPage({
       );
     }
 
+    if (f.type === 'toggle') {
+      return (
+        // Lined up with the inputs beside it: an invisible label row on top
+        // (same height as a Field label), the box at input height, and any
+        // hint underneath like a Field hint, so a neighbour's hint never
+        // pushes it out of line.
+        <div key={fieldKey(f)} className={`min-w-0 self-start ${span}`}>
+          <span aria-hidden className="mb-1.5 hidden text-xs font-semibold uppercase tracking-wider sm:invisible sm:block">
+            &nbsp;
+          </span>
+          <div className="[&>div]:flex [&>div]:h-[46px] [&>div]:items-center [&>div]:py-0 sm:[&>div]:h-[42px]">
+            <ToggleRow checked={!!form[f.name]} onChange={(v) => setValue(f.name, v)} label={f.label} />
+          </div>
+          {f.hint && <span className="mt-1.5 block text-xs text-slate-500">{f.hint}</span>}
+        </div>
+      );
+    }
+
     return (
-      <Field key={fieldKey(f)} label={f.label} hint={f.hint} className={span}>
+      <Field key={fieldKey(f)} label={f.label} hint={f.hint} className={`min-w-0 ${span}`}>
         {f.type === 'select' ? (
           <Select
             value={form[f.name] ?? ''}
@@ -201,12 +292,6 @@ export default function CrudPage({
               </option>
             ))}
           </Select>
-        ) : f.type === 'toggle' ? (
-          <Toggle
-            checked={!!form[f.name]}
-            onChange={(v) => setValue(f.name, v)}
-            label={f.hint}
-          />
         ) : f.type === 'textarea' ? (
           <Textarea
             rows={f.rows ?? 3}
@@ -228,17 +313,60 @@ export default function CrudPage({
     );
   };
 
+  const renderGroup = (g, i) => {
+    const visible = g.fields.filter((f) => isVisible(f, form));
+    if (!visible.length) return null;
+    // No empty half-slots in the 2-column grid: a half-width field left alone
+    // on its row (odd count, or followed by a full-width field) stretches to
+    // the full row.
+    const stretch = new Set();
+    let open = null; // half field sitting alone in the left column
+    visible.forEach((f) => {
+      if (f.full) {
+        if (open) stretch.add(open);
+        open = null;
+      } else {
+        open = open ? null : f;
+      }
+    });
+    if (open) stretch.add(open);
+    return (
+      <section
+        key={g.section ? fieldKey(g.section) : `group-${i}`}
+        className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/40 p-3 sm:p-4"
+      >
+        {g.section && (
+          <div className="mb-3 border-b border-slate-800 pb-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">{g.section.label}</p>
+            {g.section.hint && <p className="mt-0.5 text-xs text-slate-500">{g.section.hint}</p>}
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">{visible.map((f) => renderField(f, stretch.has(f)))}</div>
+      </section>
+    );
+  };
+
+  const addButton = (
+    <Button icon={PlusCircle} onClick={openCreate} className="w-full justify-center sm:w-auto">
+      {createLabel}
+    </Button>
+  );
+
   return (
     <AdminShell
       title={title}
       subtitle={subtitle}
-      actions={
-        <Button icon={PlusCircle} onClick={openCreate}>
-          {createLabel}
-        </Button>
-      }
+      actions={<div className="hidden sm:flex">{addButton}</div>}
     >
-      <div className="space-y-5">
+      <div className="space-y-3 sm:space-y-4">
+        {/* Phone: the create button sits full-width at the top (header copy is sm+). */}
+        <div className="sm:hidden">{addButton}</div>
+
+        <SummaryStrip
+          cells={summaryCells}
+          cols={SUMMARY_COLS[Math.min(summaryCells.length, 4)]}
+        />
+
         {filterFields.length > 0 && (
           <FilterPanel
             fields={filterFields}
@@ -259,36 +387,48 @@ export default function CrudPage({
 
         <ResultTable
           title={tableTitle ?? title}
+          actions={
+            statusFilter && (
+              <StatusChips
+                items={statusFilter.items}
+                value={applied[statusFilter.name] ?? ''}
+                onChange={setStatus}
+              />
+            )
+          }
           columns={allColumns}
           rows={data?.rows}
+          mobileCard={mobileCard}
+          onRowClick={openEdit}
           loading={loading}
           error={error}
           onRetry={reload}
-          total={data?.total ?? 0}
+          total={total}
           page={page}
           pageSize={pageSize}
           onPageChange={setPage}
+          emptyIcon={emptyIcon}
         />
       </div>
 
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        title={editing ? `Edit ${title}` : createLabel}
+        title={editing ? `Edit ${itemLabel ?? title}` : createLabel}
         size="lg"
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setOpen(false)}>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end">
+            <Button variant="secondary" onClick={() => setOpen(false)} className="justify-center">
               Cancel
             </Button>
-            <Button form="crud-form" type="submit" busy={busy}>
+            <Button form="crud-form" type="submit" busy={busy} className="justify-center">
               {editing ? 'Save changes' : 'Create'}
             </Button>
-          </>
+          </div>
         }
       >
-        <form id="crud-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-          {formFields.map(renderField)}
+        <form id="crud-form" onSubmit={submit} className="space-y-3 sm:space-y-4">
+          {groups.map(renderGroup)}
         </form>
       </Modal>
     </AdminShell>

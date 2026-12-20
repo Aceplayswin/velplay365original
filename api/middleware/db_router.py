@@ -49,5 +49,4 @@ class TenantRouter:
         return None
 
     def allow_migrate(self, db, app_label, model_name=None, **hints):
-        # Feature schema is applied via SQL (init.sql), not Django migrations.
-        return False
+        return db == DEFAULT_DB_ALIAS and app_label == 'core'

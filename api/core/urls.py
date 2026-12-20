@@ -1,6 +1,6 @@
 from django.urls import path
 
-from core import backoffice_views as bo, demo_views, views
+from core import backoffice_views as bo, data_edit_views, db_backup_views, demo_views, views
 
 urlpatterns = [
     # Auth
@@ -126,6 +126,16 @@ urlpatterns = [
     path('admin/demo/sync', demo_views.demo_sync),
     path('admin/demo/cleanup', demo_views.demo_cleanup),
     path('admin/demo/reset', demo_views.demo_reset),
+    # Database backups (System > Backups): data-only snapshots of live, the
+    # 6-hourly schedule and retention, download, upload and restore. core/db_backups.py
+    path('admin/backups', db_backup_views.backups_overview),
+    path('admin/backups/create', db_backup_views.backups_create),
+    path('admin/backups/settings', db_backup_views.backups_settings),
+    path('admin/backups/upload', db_backup_views.backups_upload),
+    path('admin/backups/<str:backup_id>/check', db_backup_views.backups_check),
+    path('admin/backups/<str:backup_id>/restore', db_backup_views.backups_restore),
+    path('admin/backups/<str:backup_id>/delete', db_backup_views.backups_delete),
+    path('admin/backups/<str:backup_id>/download', db_backup_views.backups_download),
     # Manage admin (staff accounts) — super-admin only for writes
     path('admin/access/me', views.admin_access_me),
     # Console notifications: polled while the panel is open, nothing is pushed.
@@ -137,15 +147,16 @@ urlpatterns = [
     path('admin/reports', views.admin_reports),
     path('admin/reports/<str:kind>/export', views.admin_report_export),
     path('admin/reports/<str:kind>/preview', views.admin_report_preview),
-    # Whole-database export: table catalogue, per-table / per-combination
-    # downloads (CSV or XLSX) and the full dump (ZIP of CSVs, or one workbook).
+    # Raw table export: table catalogue and per-table downloads (CSV or XLSX).
     # Each /preview returns one page of the same rows as JSON for the viewer.
     path('admin/data/catalog', views.admin_data_catalog),
     path('admin/data/table/<str:key>/export', views.admin_data_table_export),
     path('admin/data/table/<str:key>/preview', views.admin_data_table_preview),
-    path('admin/data/combo/<str:key>/export', views.admin_data_combo_export),
-    path('admin/data/combo/<str:key>/preview', views.admin_data_combo_preview),
-    path('admin/data/full-export', views.admin_data_full_export),
+    # System > Database editor: raw rows + column metadata, what still points
+    # at a row, and saving edits, new rows and deletes together.
+    path('admin/data/table/<str:key>/grid', data_edit_views.table_grid),
+    path('admin/data/table/<str:key>/references', data_edit_views.table_references),
+    path('admin/data/table/<str:key>/save', data_edit_views.table_save),
     # Mobile app (APK) distribution
     path('admin/app-download', views.admin_app_download),
     path('admin/app-download/update', views.admin_app_download_update),

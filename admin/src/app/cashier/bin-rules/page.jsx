@@ -22,6 +22,14 @@ const COLUMNS = [
   },
 ];
 
+// Summary strip: label + value only (counts over the rows on screen).
+const summary = (rows, total) => [
+  { label: 'Rules', value: total.toLocaleString('en-IN') },
+  { label: 'Active', value: rows.filter((r) => r.is_active).length, tone: 'text-emerald-400' },
+  { label: 'Allow', value: rows.filter((r) => r.action === 'allow').length },
+  { label: 'Deny', value: rows.filter((r) => r.action === 'deny').length, tone: 'text-rose-400' },
+];
+
 const FORM = [
   { name: 'bin_from', label: 'BIN from', required: true, placeholder: '400000' },
   { name: 'bin_to', label: 'BIN to', placeholder: '499999' },
@@ -50,11 +58,13 @@ export default function BinRulesPage() {
       subtitle="Route or block card BIN ranges."
       path="/api/v1/admin/bo/bin-rules"
       createPath="/api/v1/admin/bo/bin-rules/create"
-      filterFields={[{ name: 'bin', label: 'BIN' }]}
+      filterFields={[{ name: 'bin', label: 'BIN', placeholder: 'BIN prefix' }]}
       columns={COLUMNS}
       formFields={FORM}
       tableTitle="Bin Rules"
       createLabel="Add BIN rule"
+      itemLabel="BIN rule"
+      summary={summary}
     />
   );
 }

@@ -1,6 +1,26 @@
 from django.db import models
 
 
+class LoginAttempt(models.Model):
+    account_key = models.CharField(max_length=64, primary_key=True)
+    failures = models.PositiveIntegerField(default=0)
+    blocked_until = models.DateTimeField(null=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        db_table = 'login_attempts'
+
+
+class LoginAlert(models.Model):
+    realm = models.CharField(max_length=32)
+    account_id = models.BigIntegerField(null=True)
+    ip_address = models.GenericIPAddressField(null=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'login_alerts'
+
+
 class User(models.Model):
     class Role(models.TextChoices):
         USER = 'user', 'User'
@@ -855,3 +875,6 @@ from core.agent_models import *  # noqa: E402,F401,F403
 
 # Affiliate managers, on the same terms.
 from core.affiliate_manager_models import *  # noqa: E402,F401,F403
+
+# Register the console models even when URL configuration checks are skipped.
+from core import backoffice_models  # noqa: E402,F401

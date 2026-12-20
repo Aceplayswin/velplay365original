@@ -1,13 +1,14 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Receipt } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
 import PlayerProfileModal from '@/components/admin/PlayerProfileModal';
 import {
+  DateRangeInput,
   AdminShell,
   DataTable,
-  Input,
   LedgerTypeCell,
   Select,
   StatusBadge,
@@ -30,6 +31,58 @@ const TYPE_OPTIONS = [
   { value: 'bet_settlement', label: 'Bet settlement' },
   { value: 'refund', label: 'Refund' },
 ];
+
+// A bet row's profit/loss, exactly as the Result column has always worked it
+// out. Returns null (not a bet / no figure), { pending: true }, or
+// { pl, isWin } with pl signed (+ win, − loss). Shared by the cell and the
+// footer total so the two can never disagree.
+function resultOf(r) {
+  const note = String(r.notes || r.description || '').trim().toLowerCase();
+  if (r.type !== 'bet_settlement' && note !== 'win' && note !== 'loss') return null;
+  if (r.result === 'pending') return { pending: true };
+  let pl = r.profit_loss;
+  let isWin;
+  if (r.result) {
+    isWin = pl >= 0;
+  } else {
+    if (pl == null) {
+      if (r.win_amount != null && r.bet_amount != null) {
+        pl = r.win_amount - r.bet_amount;
+      } else if (r.bet_amount != null && r.amount != null) {
+        pl = note === 'win'
+          ? (r.amount > r.bet_amount ? r.amount - r.bet_amount : r.amount)
+          : -r.bet_amount;
+      } else if (r.amount != null) {
+        pl = note === 'win' ? r.amount : -r.amount;
+      }
+    } else if (note === 'loss' && pl > 0) {
+      pl = -pl;
+    }
+    if (pl == null) return null;
+    isWin = note === 'loss' ? false : (note === 'win' ? true : pl >= 0);
+  }
+  return { pl: isWin ? Math.abs(pl) : -Math.abs(pl), isWin };
+}
+
+// The Bet Amount column's figure (falls back to the row amount).
+const amountOf = (r) => Number(r.bet_amount != null ? r.bet_amount : r.amount) || 0;
+
+// Footer totals, over every row that survives search / filters.
+const sumAmount = (rows) => (rows || []).reduce((s, r) => s + amountOf(r), 0);
+const sumResult = (rows) =>
+  (rows || []).reduce((s, r) => {
+    const res = resultOf(r);
+    return res && !res.pending ? s + Number(res.pl || 0) : s;
+  }, 0);
+
+function SignedMoney({ value }) {
+  const up = value >= 0;
+  return (
+    <span className={`tabular-nums ${up ? 'text-emerald-400' : 'text-rose-400'}`}>
+      {up ? '+' : '−'}{inr(Math.abs(value))}
+    </span>
+  );
+}
 
 const emptyFilters = {
   type: '',
@@ -96,7 +149,9 @@ export default function AdminTransactionsPage() {
     {
       key: 'username',
       label: 'User',
-      // Full name over username; opens the player's profile.
+      // Pinned on the left (like /users) so the player stays in view while the
+      // table scrolls sideways. Full name over username; opens the profile.
+      sticky: true,
       render: (r) => (
         <button
           type="button"
@@ -147,6 +202,7 @@ export default function AdminTransactionsPage() {
       key: 'bet_amount',
       label: 'Bet Amount',
       render: (r) => inr(r.bet_amount != null ? r.bet_amount : r.amount),
+      footer: (_pageRows, allRows) => <span className="tabular-nums text-white">{inr(sumAmount(allRows))}</span>,
     },
     {
       // After the stake was taken: Balance Before − Bet Amount. One row per
@@ -160,45 +216,21 @@ export default function AdminTransactionsPage() {
       label: 'Result',
       sortable: false,
       render: (r) => {
-        const note = String(r.notes || r.description || '').trim().toLowerCase();
-        if (r.type !== 'bet_settlement' && note !== 'win' && note !== 'loss') {
-          return '—';
-        }
         // A bet's row shows its round's result, whichever ledger row (stake or
         // payout) stands for the bet.
-        if (r.result === 'pending') {
-          return <span className="text-amber-400">Pending</span>;
-        }
-        let pl = r.profit_loss;
-        let isWin;
-        if (r.result) {
-          isWin = pl >= 0;
-        } else {
-          if (pl == null) {
-            if (r.win_amount != null && r.bet_amount != null) {
-              pl = r.win_amount - r.bet_amount;
-            } else if (r.bet_amount != null && r.amount != null) {
-              pl = note === 'win'
-                ? (r.amount > r.bet_amount ? r.amount - r.bet_amount : r.amount)
-                : -r.bet_amount;
-            } else if (r.amount != null) {
-              pl = note === 'win' ? r.amount : -r.amount;
-            }
-          } else if (note === 'loss' && pl > 0) {
-            pl = -pl;
-          }
-          if (pl == null) return '—';
-          isWin = note === 'loss' ? false : (note === 'win' ? true : pl >= 0);
-        }
+        const res = resultOf(r);
+        if (!res) return '—';
+        if (res.pending) return <span className="text-amber-400">Pending</span>;
         return (
           <div className="flex flex-col items-start leading-tight">
-            <span className={isWin ? 'font-semibold text-emerald-400' : 'font-semibold text-rose-400'}>
-              {isWin ? '+' : '−'}{inr(Math.abs(pl))}
+            <span className={res.isWin ? 'font-semibold text-emerald-400' : 'font-semibold text-rose-400'}>
+              {res.isWin ? '+' : '−'}{inr(Math.abs(res.pl))}
             </span>
-            <span className="text-xs text-slate-500">{isWin ? 'Win' : 'Loss'}</span>
+            <span className="text-xs text-slate-500">{res.isWin ? 'Win' : 'Loss'}</span>
           </div>
         );
       },
+      footer: (_pageRows, allRows) => <SignedMoney value={sumResult(allRows)} />,
     },
     {
       key: 'balance_after_result',
@@ -253,13 +285,92 @@ export default function AdminTransactionsPage() {
 
   const filterActive = Object.values(applied).some((v) => v !== '');
 
+  // Phone layout: each transaction as a card. Cells reuse the column renders,
+  // so the card and the table always agree (notably the Result calculation).
+  const cell = (key, row) => columns.find((c) => c.key === key)?.render(row);
+  const mobileCard = (row) => {
+    const result = cell('result', row);
+    const hasGame = row.game_name || row.game_provider;
+    return (
+      <>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">{cell('username', row)}</div>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <StatusBadge status={row.status} />
+          </div>
+        </div>
+
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <LedgerTypeCell row={row} />
+          {hasGame && (
+            <span className="min-w-0 truncate text-slate-400">
+              {row.game_name || '—'}
+              {row.game_provider && <span className="text-slate-500"> · {row.game_provider}</span>}
+            </span>
+          )}
+        </div>
+
+        <dl className="mt-2.5 grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-slate-800 bg-slate-800 text-center">
+          {[
+            ['Before', row.balance_before == null ? '—' : inr(row.balance_before), 'text-slate-400'],
+            ['Amount', inr(row.bet_amount != null ? row.bet_amount : row.amount), 'text-white'],
+            ['After', row.balance_after_stake == null ? '—' : inr(row.balance_after_stake), 'text-slate-400'],
+          ].map(([label, value, tone]) => (
+            <div key={label} className="min-w-0 bg-slate-950 px-1.5 py-1.5">
+              <dt className="text-[9px] uppercase tracking-wider text-slate-500">{label}</dt>
+              <dd className={`truncate text-xs font-semibold tabular-nums ${tone}`}>{value}</dd>
+            </div>
+          ))}
+        </dl>
+
+        {result !== '—' && (
+          <div className="mt-2 flex items-center justify-between gap-3 rounded-lg bg-slate-950/60 px-2.5 py-1.5">
+            <div className="text-xs">{result}</div>
+            <div className="text-right">
+              <p className="text-[9px] uppercase tracking-wider text-slate-500">Balance after result</p>
+              <p className="text-xs font-semibold tabular-nums text-slate-200">
+                {row.balance_after_result == null ? '—' : inr(row.balance_after_result)}
+              </p>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+          <div className="min-w-0 truncate">{cell('bet_id', row)}</div>
+          <span className="shrink-0">
+            {row.created_at ? `${fmtDateOnly(new Date(row.created_at))} · ${fmtTime(new Date(row.created_at))}` : '—'}
+          </span>
+        </div>
+        {(row.description || row.notes) && (
+          <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">{row.description || row.notes}</p>
+        )}
+      </>
+    );
+  };
+
+  // Phones show cards, and DataTable does not render its footer there, so the
+  // same totals sit in a strip above the list (over the rows loaded for the
+  // current filters; the table footer also follows the search box).
+  // The bar is portalled to <body>: AdminShell's <main> keeps a transform from
+  // its fade-in animation (`animate-fade-up … both`), which would make a
+  // `fixed` child stick to <main> instead of the screen.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
+  const phoneTotals = useMemo(
+    () => ({ count: (txs || []).length, amount: sumAmount(txs), result: sumResult(txs) }),
+    [txs],
+  );
+
   return (
     <AdminShell title="Transactions" subtitle="All deposits, withdrawals and adjustments">
       <DataTable
         columns={columns}
         rows={txs}
+        mobileCard={mobileCard}
         loading={loading}
         compact
+        stickyHeader
         searchable
         inlineFilters
         filterActive={filterActive}
@@ -269,43 +380,28 @@ export default function AdminTransactionsPage() {
           setApplied(emptyFilters);
         }}
         filters={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Type:
-              </span>
-              <Select
-                value={draft.type}
-                onChange={(e) => setDraft((d) => ({ ...d, type: e.target.value }))}
-                className="w-48 text-xs"
-              >
-                <option value="">All</option>
-                {TYPE_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Date:
-              </span>
-              <Input
-                type="date"
-                value={draft.dateFrom}
-                onChange={(e) => setDraft((d) => ({ ...d, dateFrom: e.target.value }))}
-                className="w-36 text-xs"
-              />
-              <span className="text-xs text-slate-500">to</span>
-              <Input
-                type="date"
-                value={draft.dateTo}
-                onChange={(e) => setDraft((d) => ({ ...d, dateTo: e.target.value }))}
-                className="w-36 text-xs"
-              />
-            </div>
-          </div>
+          <>
+            <Select
+              aria-label="Transaction type"
+              value={draft.type}
+              onChange={(e) => setDraft((d) => ({ ...d, type: e.target.value }))}
+              className="sm:w-48 sm:flex-none"
+            >
+              <option value="">All types</option>
+              {TYPE_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+            <DateRangeInput
+              label="Date"
+              from={draft.dateFrom}
+              to={draft.dateTo}
+              onFromChange={(e) => setDraft((d) => ({ ...d, dateFrom: e.target.value }))}
+              onToChange={(e) => setDraft((d) => ({ ...d, dateTo: e.target.value }))}
+            />
+          </>
         }
         searchKeys={['username', 'full_name', 'bet_id', 'reference_number', 'game_name', 'game_provider', 'description', 'adjustment_category_label']}
         searchPlaceholder="Search transactions…"
@@ -314,6 +410,36 @@ export default function AdminTransactionsPage() {
         emptyIcon={Receipt}
         emptyMessage="No transactions"
       />
+
+      {/* Phone totals: a bar fixed to the bottom of the screen (DataTable
+          footers don't render in mobile cards). The spacer keeps the last card
+          and the pager clear of it. */}
+      {txs && txs.length > 0 && (
+        <>
+          <div className="h-16 md:hidden" aria-hidden />
+          {mounted && createPortal(
+          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-700 bg-slate-950/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur md:hidden">
+            <dl className="grid grid-cols-3 divide-x divide-slate-800">
+              {[
+                ['Rows', phoneTotals.count.toLocaleString('en-IN'), 'text-white'],
+                ['Bet amount', inr(phoneTotals.amount), 'text-white'],
+                [
+                  'Net result',
+                  `${phoneTotals.result >= 0 ? '+' : '−'}${inr(Math.abs(phoneTotals.result))}`,
+                  phoneTotals.result >= 0 ? 'text-emerald-400' : 'text-rose-400',
+                ],
+              ].map(([label, value, tone]) => (
+                <div key={label} className="min-w-0 px-3 py-2.5">
+                  <dt className="truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</dt>
+                  <dd className={`truncate text-sm font-bold tabular-nums ${tone}`}>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>,
+          document.body,
+          )}
+        </>
+      )}
 
       <PlayerProfileModal
         open={!!profile}

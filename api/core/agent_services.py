@@ -35,6 +35,7 @@ from django.utils import timezone
 from core import file_log_store
 from core.agent_models import Agent, AgentAuditLog, AgentSettlement, AgentTransfer
 from core.auth_jwt import sign_token
+from core.login_protection import verify_password
 from core.models import (Game, GameRound, PlatformSetting, Transaction, User,
                          UserSetting, Wallet)
 from core.repositories import sports_category_slugs
@@ -307,11 +308,9 @@ def _login_payload(agent: Agent, ip=None) -> dict:
     }
 
 
-def login(username: str, password: str, *, ip=None) -> dict:
+def login(username: str, password: str, *, ip=None, request=None) -> dict:
     agent = Agent.objects.filter(username=(username or '').strip()).first()
-    if not agent or not agent.password_hash:
-        raise ValueError('Invalid username or password')
-    if not _check_password(password or '', agent.password_hash):
+    if not verify_password('agent', username, agent, password, request):
         raise ValueError('Invalid username or password')
 
     # Status is checked only after the password, so a wrong password and a

@@ -135,11 +135,6 @@ Three rules run through the service layer and are worth knowing before changing 
 
 ### Applying the schema
 
-```bash
-mysql -u root <tenant_db> < dollara/api/database/init.sql
-```
-
-Safe to re-run — every ALTER is guarded and every CREATE is `IF NOT EXISTS`, so the
-same import both creates a fresh tenant database and upgrades an existing one. The
-agent panel's tables and the upgrades that followed them are part of `init.sql`;
-there is no separate migrations directory.
+Apply agent model changes through Django from the `api/` directory with
+`python manage.py migrate core`. The baseline SQL dump is for empty databases.
+See the [database guide](../Readme.md#database) for installation and upgrades.

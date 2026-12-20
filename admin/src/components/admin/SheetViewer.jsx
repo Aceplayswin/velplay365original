@@ -154,46 +154,54 @@ export function SheetViewer({ title, subtitle, path, total, downloads = [], busy
         </span>
       )}
     >
-      {/* Toolbar */}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-72">
+      {/* Toolbar — one row on desktop: filter · formula bar · downloads.
+          Phones stack: filter, formula bar, then full-width download buttons. */}
+      <div className="mb-3 flex flex-col gap-2 lg:flex-row lg:items-stretch">
+        <div className="relative w-full shrink-0 lg:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          {/* Inline padding: Input's own `sm:px-3.5` would beat a pl-9 class
+              from sm up and put the text under the icon. */}
           <Input
-            className="pl-9"
+            style={{ paddingLeft: '2.25rem' }}
+            className="h-10"
             placeholder="Filter rows on this page…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
         </div>
-        <div className="ml-auto flex flex-wrap gap-2">
-          {downloads.map((d) => (
-            <Button
-              key={d.id}
-              size="sm"
-              variant="secondary"
-              icon={Download}
-              busy={busy === d.id}
-              onClick={d.run}
-            >
-              {d.label}
-            </Button>
-          ))}
-        </div>
-      </div>
 
-      {/* Formula bar: the selected cell's address and its full value. */}
-      <div className="mb-3 flex items-stretch overflow-hidden rounded-lg border border-slate-800 bg-slate-950 text-xs">
-        <span className="flex w-20 shrink-0 items-center justify-center border-r border-slate-800 font-mono font-semibold text-slate-300">
-          {selected ? `${columnLetter(selected.col)}${selected.n}` : '—'}
-        </span>
-        <span className="flex items-center border-r border-slate-800 px-2.5 font-serif italic text-slate-500">
-          fx
-        </span>
-        <div className="max-h-16 min-w-0 flex-1 select-text overflow-y-auto break-all px-3 py-2">
-          {selected
-            ? <span className="text-slate-200">{String(selectedValue ?? '')}</span>
-            : <span className="text-slate-500">Click a cell to see its full value</span>}
+        {/* Formula bar: the selected cell's address and its full value. */}
+        <div className="flex min-h-10 min-w-0 flex-1 items-stretch overflow-hidden rounded-lg border border-slate-800 bg-slate-950 text-xs">
+          <span className="flex w-16 shrink-0 items-center justify-center border-r border-slate-800 font-mono font-semibold text-slate-300">
+            {selected ? `${columnLetter(selected.col)}${selected.n}` : '—'}
+          </span>
+          <span className="flex items-center border-r border-slate-800 px-2.5 font-serif italic text-slate-500">
+            fx
+          </span>
+          <div className="flex max-h-16 min-w-0 flex-1 select-text items-center overflow-y-auto break-all px-3 py-2">
+            {selected
+              ? <span className="text-slate-200">{String(selectedValue ?? '')}</span>
+              : <span className="text-slate-500">Click a cell to see its full value</span>}
+          </div>
         </div>
+
+        {downloads.length > 0 && (
+          <div className={`grid shrink-0 gap-2 ${downloads.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} lg:flex`}>
+            {downloads.map((d) => (
+              <Button
+                key={d.id}
+                size="sm"
+                variant="secondary"
+                icon={Download}
+                busy={busy === d.id}
+                onClick={d.run}
+                className="h-10 justify-center whitespace-nowrap"
+              >
+                {d.label}
+              </Button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Grid */}
@@ -201,7 +209,7 @@ export function SheetViewer({ title, subtitle, path, total, downloads = [], busy
         <ErrorState message={error} onRetry={() => setReloadKey((k) => k + 1)} />
       ) : (
         <div className="relative">
-          <div className="max-h-[calc(90vh-17rem)] min-h-[12rem] overflow-auto rounded-lg border border-slate-800 bg-slate-950">
+          <div className="max-h-[calc(90dvh-19rem)] min-h-[12rem] overflow-auto rounded-lg border border-slate-800 bg-slate-950 [color-scheme:dark] sm:max-h-[calc(90vh-17rem)] lg:max-h-[calc(90vh-14rem)] [&::-webkit-scrollbar-corner]:bg-slate-950">
             <table className="border-separate border-spacing-0 text-xs">
               <thead>
                 <tr>
@@ -299,7 +307,7 @@ export function SheetViewer({ title, subtitle, path, total, downloads = [], busy
 
       {/* Status bar + paging */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 break-words">
           <span className="font-semibold text-slate-300">{rangeLabel}</span>
           {filter.trim() && rows.length > 0 && (
             <span>{visible.length.toLocaleString()} shown after filter</span>
@@ -317,14 +325,14 @@ export function SheetViewer({ title, subtitle, path, total, downloads = [], busy
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:items-center">
           <select
             value={limit}
             onChange={(e) => {
               setLimit(Number(e.target.value));
               setOffset(0);
             }}
-            className="rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-3 pr-7 text-xs font-medium text-slate-200 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            className="h-9 min-w-0 rounded-lg border border-slate-700 bg-slate-900 pl-3 pr-7 text-xs font-medium text-slate-200 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           >
             {PAGE_SIZES.map((n) => <option key={n} value={n}>{n} / page</option>)}
           </select>
@@ -332,6 +340,7 @@ export function SheetViewer({ title, subtitle, path, total, downloads = [], busy
             size="sm"
             variant="secondary"
             icon={ChevronLeft}
+            className="h-9 justify-center"
             disabled={loading || offset === 0}
             onClick={() => setOffset(Math.max(0, offset - limit))}
           >
@@ -340,6 +349,7 @@ export function SheetViewer({ title, subtitle, path, total, downloads = [], busy
           <Button
             size="sm"
             variant="secondary"
+            className="h-9 justify-center"
             disabled={loading || !data?.hasMore}
             onClick={() => setOffset(offset + limit)}
           >

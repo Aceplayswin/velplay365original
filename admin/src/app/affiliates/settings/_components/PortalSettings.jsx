@@ -1,14 +1,25 @@
 'use client';
 
 import { useState } from 'react';
-import { Button, Field, Input, Modal, Toggle, confirmDialog, toast } from '@/components/admin/AdminShell';
+import { Button, Field, Input, Modal, confirmDialog, toast } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
-import { LayoutDashboard, Plus, Trash2, Trophy } from 'lucide-react';
+import { ArrowRight, Eye, LayoutDashboard, Plus, Trash2, Trophy, Zap } from 'lucide-react';
+import { TabEmpty } from '@/components/admin/DetailUI';
+import { SettingCard, ToggleRow, UnitInput } from '@/components/admin/SettingsUI';
 
-const section = 'rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6';
+// Shared column template so the header and every tier row line up on desktop.
+const TIER_COLS = 'md:grid-cols-[minmax(0,1.2fr)_6rem_6.5rem_7rem_minmax(0,2fr)_2.5rem]';
+const TIER_TONES = [
+  'from-slate-500 to-slate-700',
+  'from-amber-600 to-orange-700',
+  'from-slate-300 to-slate-500',
+  'from-yellow-400 to-amber-600',
+  'from-cyan-400 to-indigo-600',
+];
 
-function Hint({ children }) {
-  return <p className="mt-1 pl-[2.875rem] text-xs text-slate-500">{children}</p>;
+/** Field label shown only on phones (desktop has the header row). */
+function CellLabel({ children }) {
+  return <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-slate-500 md:sr-only">{children}</span>;
 }
 
 /**
@@ -52,123 +63,182 @@ export default function PortalSettings({ settings, onChange }) {
 
   return (
     <>
-      <section className={section}>
-        <div className="mb-1 flex items-center gap-2">
-          <LayoutDashboard className="text-emerald-500" size={20} />
-          <h3 className="text-lg font-semibold text-white">Partner Portal Features</h3>
-        </div>
-        <p className="mb-5 text-sm text-slate-400">What affiliates can see in their portal. Nothing here changes how commission is calculated. Affiliates always see players by username and totals only, never round-by-round play.</p>
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div>
-            <Toggle checked={Boolean(settings.portal_live_estimate_enabled)} onChange={(v) => onChange('portal_live_estimate_enabled', v)}
-              label="Live current-cycle estimate" />
-            <Hint>Dashboard panel showing deposits, gameplay and estimated commission since the last commission run.</Hint>
+      <SettingCard id="portal" icon={LayoutDashboard} title="Partner portal features" tone="sky">
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4">
+          <ToggleRow
+            checked={Boolean(settings.portal_live_estimate_enabled)}
+            onChange={(v) => onChange('portal_live_estimate_enabled', v)}
+            label="Live current-cycle estimate"
+          />
+          <ToggleRow
+            checked={Boolean(settings.portal_transactions_export_enabled)}
+            onChange={(v) => onChange('portal_transactions_export_enabled', v)}
+            label="Transaction report downloads"
+            hint="Per-affiliate override in their Advanced tab."
+          />
+          <ToggleRow
+            checked={Boolean(settings.portal_show_sub_affiliate_players)}
+            onChange={(v) => onChange('portal_show_sub_affiliate_players', v)}
+            label="Parents see sub-affiliates' players"
+          />
+          <div className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2.5">
+            <Field label="Live refresh interval" hint="10–600 seconds">
+              <UnitInput
+                unit="sec"
+                min="10"
+                max="600"
+                value={settings.portal_refresh_seconds ?? 30}
+                onChange={(e) => onChange('portal_refresh_seconds', Number(e.target.value))}
+              />
+            </Field>
           </div>
-          <div>
-            <Toggle checked={Boolean(settings.portal_transactions_export_enabled)} onChange={(v) => onChange('portal_transactions_export_enabled', v)}
-              label="Affiliates can download transaction reports" />
-            <Hint>CSV of their own players&apos; deposits and withdrawals. The default for every affiliate; an affiliate&apos;s Advanced tab can allow or block it for them alone.</Hint>
-          </div>
-          <div>
-            <Toggle checked={Boolean(settings.portal_show_sub_affiliate_players)} onChange={(v) => onChange('portal_show_sub_affiliate_players', v)}
-              label="Parents can see sub-affiliates' players" />
-            <Hint>Adds a Sub-affiliates source filter to Referrals. Their commission stays hidden.</Hint>
-          </div>
-          <Field label="Live refresh interval (seconds)" hint="How often live panels and the notification bell re-sync. 10–600.">
-            <Input type="number" min="10" max="600" value={settings.portal_refresh_seconds ?? 30}
-              onChange={(e) => onChange('portal_refresh_seconds', Number(e.target.value))} />
-          </Field>
         </div>
-      </section>
+      </SettingCard>
 
-
-      <section className={section}>
-        <div className="mb-1 flex items-center gap-2">
-          <Trophy className="text-emerald-500" size={20} />
-          <h3 className="text-lg font-semibold text-white">Performance Tiers</h3>
-        </div>
-        <p className="mb-5 text-sm text-slate-400">
-          Affiliates qualify for a tier by first-time depositors in the window below. A rate or CPA of 0 changes only the tier label.
-          Locked affiliates (set on their detail page) are never moved.
-        </p>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="text-xs uppercase tracking-wider text-slate-500">
-                <th className="pb-2 pr-3">Tier name</th>
-                <th className="pb-2 pr-3">Min FTDs</th>
-                <th className="pb-2 pr-3">Rev share %</th>
-                <th className="pb-2 pr-3">CPA (₹)</th>
-                <th className="pb-2 pr-3">Perks (shown to partners)</th>
-                <th className="pb-2" />
-              </tr>
-            </thead>
-            <tbody>
+      <SettingCard
+        id="tiers"
+        icon={Trophy}
+        title={`Performance tiers (${ladder.length})`}
+        tone="amber"
+        action={(
+          <div className="grid grid-cols-2 gap-2 sm:flex">
+            <Button type="button" variant="secondary" size="sm" icon={Eye} busy={busy} className="py-2" onClick={() => recalc(true)}>Preview</Button>
+            <Button type="button" variant="primary" size="sm" icon={Zap} busy={busy} className="py-2" onClick={() => recalc(false)}>Apply now</Button>
+          </div>
+        )}
+      >
+        {ladder.length === 0 ? (
+          <TabEmpty
+            icon={Trophy}
+            title="No tiers yet"
+            action={<Button type="button" variant="secondary" icon={Plus} onClick={addTier}>Add tier</Button>}
+          />
+        ) : (
+          <>
+            {/* Desktop header */}
+            <div className={`hidden gap-3 px-3 pb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500 md:grid ${TIER_COLS}`}>
+              <span>Tier name</span><span>Min FTDs</span><span>Rev share</span><span>CPA</span><span>Perks (shown to partners)</span><span />
+            </div>
+            <div className="space-y-2">
               {ladder.map((tier, i) => (
-                <tr key={i}>
-                  <td className="py-1 pr-3"><Input value={tier.name ?? ''} onChange={(e) => setTier(i, 'name', e.target.value)} /></td>
-                  <td className="py-1 pr-3"><Input type="number" min="0" value={tier.min_ftds ?? 0} onChange={(e) => setTier(i, 'min_ftds', Number(e.target.value))} /></td>
-                  <td className="py-1 pr-3"><Input type="number" min="0" max="100" step="0.5" value={tier.revshare ?? 0} onChange={(e) => setTier(i, 'revshare', Number(e.target.value))} /></td>
-                  <td className="py-1 pr-3"><Input type="number" min="0" value={tier.cpa ?? 0} onChange={(e) => setTier(i, 'cpa', Number(e.target.value))} /></td>
-                  <td className="py-1 pr-3"><Input value={tier.perks ?? ''} onChange={(e) => setTier(i, 'perks', e.target.value)} /></td>
-                  <td className="py-1">
-                    <Button type="button" variant="ghost" size="sm" icon={Trash2} onClick={() => removeTier(i)} title="Remove tier" />
-                  </td>
-                </tr>
+                <div
+                  key={i}
+                  className={`grid grid-cols-3 gap-2 rounded-lg border border-slate-800 bg-slate-950/40 p-3 md:items-center md:gap-3 md:p-2 ${TIER_COLS}`}
+                >
+                  <div className="col-span-3 flex items-end gap-2 md:col-span-1">
+                    <span className={`mb-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gradient-to-br text-xs font-bold text-white md:mb-0 ${TIER_TONES[i % TIER_TONES.length]}`}>
+                      {i + 1}
+                    </span>
+                    <label className="min-w-0 flex-1">
+                      <CellLabel>Tier name</CellLabel>
+                      <Input value={tier.name ?? ''} onChange={(e) => setTier(i, 'name', e.target.value)} aria-label={`Tier ${i + 1} name`} />
+                    </label>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      icon={Trash2}
+                      onClick={() => removeTier(i)}
+                      title="Remove tier"
+                      aria-label={`Remove tier ${i + 1}`}
+                      className="mb-0.5 md:hidden"
+                    />
+                  </div>
+                  <label className="min-w-0">
+                    <CellLabel>Min FTDs</CellLabel>
+                    <Input type="number" min="0" value={tier.min_ftds ?? 0} onChange={(e) => setTier(i, 'min_ftds', Number(e.target.value))} aria-label={`Tier ${i + 1} minimum FTDs`} />
+                  </label>
+                  <label className="min-w-0">
+                    <CellLabel>Rev share</CellLabel>
+                    <UnitInput unit="%" min="0" max="100" step="0.5" value={tier.revshare ?? 0} onChange={(e) => setTier(i, 'revshare', Number(e.target.value))} aria-label={`Tier ${i + 1} rev share`} />
+                  </label>
+                  <label className="min-w-0">
+                    <CellLabel>CPA</CellLabel>
+                    <UnitInput unit="₹" min="0" value={tier.cpa ?? 0} onChange={(e) => setTier(i, 'cpa', Number(e.target.value))} aria-label={`Tier ${i + 1} CPA`} />
+                  </label>
+                  <label className="col-span-3 min-w-0 md:col-span-1">
+                    <CellLabel>Perks (shown to partners)</CellLabel>
+                    <Input value={tier.perks ?? ''} onChange={(e) => setTier(i, 'perks', e.target.value)} aria-label={`Tier ${i + 1} perks`} />
+                  </label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    icon={Trash2}
+                    onClick={() => removeTier(i)}
+                    title="Remove tier"
+                    aria-label={`Remove tier ${i + 1}`}
+                    className="hidden md:inline-flex"
+                  />
+                </div>
               ))}
-            </tbody>
-          </table>
-        </div>
-        <Button type="button" variant="secondary" size="sm" icon={Plus} onClick={addTier} className="mt-3">Add tier</Button>
+            </div>
+            <Button type="button" variant="secondary" size="sm" icon={Plus} onClick={addTier} className="mt-2 w-full border-dashed py-2 sm:w-auto">
+              Add tier
+            </Button>
+          </>
+        )}
 
-        <div className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-3">
-          <Field label="FTD window (days)">
-            <Input type="number" min="1" max="365" value={settings.tier_window_days ?? 30}
-              onChange={(e) => onChange('tier_window_days', Number(e.target.value))} />
-          </Field>
-          <div className="flex flex-col justify-center gap-3 lg:col-span-2">
-            <div>
-              <Toggle checked={Boolean(settings.tier_auto_enabled)} onChange={(v) => onChange('tier_auto_enabled', v)}
-                label="Move affiliates automatically after each commission run" />
-              <Hint>Off by default. When on, tier changes (and any rate/CPA they carry) apply after every run.</Hint>
-            </div>
-            <div>
-              <Toggle checked={Boolean(settings.tier_ladder_public)} onChange={(v) => onChange('tier_ladder_public', v)}
-                label="Show the ladder to partners and on the landing page" />
-            </div>
+        <div className="mt-4 grid grid-cols-1 gap-2 border-t border-slate-800 pt-4 md:grid-cols-[12rem_minmax(0,1fr)_minmax(0,1fr)] md:items-stretch">
+          <div className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2.5">
+            <Field label="FTD window">
+              <UnitInput
+                unit="days"
+                min="1"
+                max="365"
+                value={settings.tier_window_days ?? 30}
+                onChange={(e) => onChange('tier_window_days', Number(e.target.value))}
+              />
+            </Field>
           </div>
+          <ToggleRow
+            checked={Boolean(settings.tier_auto_enabled)}
+            onChange={(v) => onChange('tier_auto_enabled', v)}
+            label="Move affiliates automatically after each run"
+            hint="Locked affiliates are never moved."
+          />
+          <ToggleRow
+            checked={Boolean(settings.tier_ladder_public)}
+            onChange={(v) => onChange('tier_ladder_public', v)}
+            label="Show the ladder to partners and on the landing page"
+          />
         </div>
-
-        <div className="mt-5 flex flex-wrap gap-2">
-          <Button type="button" variant="secondary" busy={busy} onClick={() => recalc(true)}>Preview tier changes</Button>
-          <Button type="button" variant="primary" busy={busy} onClick={() => recalc(false)}>Apply tiers now</Button>
-        </div>
-      </section>
+      </SettingCard>
 
       <Modal open={!!preview} onClose={() => setPreview(null)} title="Tier preview" subtitle="Based on the saved ladder. Nothing has changed yet.">
         {preview && (
           preview.changed.length === 0 ? (
-            <p className="text-sm text-slate-300">Every affiliate is already on the tier they qualify for.</p>
+            <TabEmpty icon={Trophy} title="Every affiliate is already on the tier they qualify for" />
           ) : (
-            <div className="max-h-96 overflow-y-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="text-xs uppercase text-slate-500"><th className="pb-2">Affiliate</th><th className="pb-2">FTDs</th><th className="pb-2">Move</th><th className="pb-2">Term changes</th></tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {preview.changed.map((c) => (
-                    <tr key={c.affiliate_id}>
-                      <td className="py-2 text-white">{c.name} <span className="text-xs text-slate-500">{c.code}</span></td>
-                      <td className="py-2 text-slate-300">{c.ftds}</td>
-                      <td className="py-2 text-slate-300">{c.from} → <span className="text-emerald-400">{c.to}</span></td>
-                      <td className="py-2 text-xs text-slate-400">
-                        {Object.entries(c.updates).filter(([k]) => k !== 'tier_label').map(([k, v]) => `${k.replace('_', ' ')}: ${v}`).join(', ') || 'label only'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="space-y-3">
+              <p className="text-sm text-slate-300">
+                <span className="font-bold text-white">{preview.changed.length}</span> affiliate{preview.changed.length === 1 ? '' : 's'} would move
+              </p>
+              <ul className="max-h-96 space-y-2 overflow-y-auto">
+                {preview.changed.map((c) => {
+                  const changes = Object.entries(c.updates)
+                    .filter(([k]) => k !== 'tier_label')
+                    .map(([k, v]) => `${k.replace('_', ' ')}: ${v}`)
+                    .join(', ');
+                  return (
+                    <li key={c.affiliate_id} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-white">{c.name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{c.code}</p>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300">{c.ftds} FTDs</span>
+                      </div>
+                      <p className="mt-2 flex flex-wrap items-center gap-1.5 text-sm">
+                        <span className="text-slate-400">{c.from}</span>
+                        <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
+                        <span className="font-semibold text-emerald-400">{c.to}</span>
+                      </p>
+                      <p className="mt-1 break-words text-[11px] text-slate-500">{changes || 'label only'}</p>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )
         )}

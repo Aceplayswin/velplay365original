@@ -90,6 +90,7 @@ MIRROR_TABLES = (
 # ``sync_schema`` never creates them. ``affiliate_referrals`` is NOT listed:
 # the players list and the ORM's cascade on a player delete both query it.
 EXCLUDED_TABLES = frozenset({
+    'django_migrations',
     # affiliate program
     'affiliates',
     'affiliate_clicks',

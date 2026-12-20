@@ -18,9 +18,16 @@ import {
   Handshake,
   Hash,
   Info,
+  KeyRound,
   List,
+  LogOut,
+  Pencil,
   Receipt,
+  ShieldCheck,
+  Snowflake,
   Target,
+  UserRound,
+  Users,
   TrendingDown,
   TrendingUp,
   Trophy,
@@ -28,7 +35,6 @@ import {
 } from 'lucide-react';
 import {
   Modal,
-  Button,
   StatusBadge,
   TxReference,
   Pagination,
@@ -144,16 +150,16 @@ const txTypeLabel = (t) => TX_TYPE_LABELS[t] ?? dash(t);
 function DetailRow({ label, value, lines = 1 }) {
   return (
     <div
-      className={`flex justify-between gap-3 border-b border-dashed border-slate-800 py-2 ${
-        lines > 1 ? 'items-start' : 'items-baseline'
+      className={`flex justify-between gap-3 border-b border-slate-800/70 py-2 last:border-0 ${
+        lines > 1 ? 'items-start' : 'items-center'
       }`}
     >
-      <span className="shrink-0 text-xs text-slate-500">{label}</span>
+      <span className="min-w-0 text-xs text-slate-500">{label}</span>
       <span
         className={
           lines > 1
             ? 'line-clamp-2 min-w-0 max-w-[68%] text-right text-sm font-medium leading-snug text-slate-200'
-            : 'truncate text-right text-sm font-medium text-slate-200'
+            : 'min-w-0 truncate text-right text-[13px] font-medium tabular-nums text-slate-200'
         }
       >
         {dash(value)}
@@ -177,8 +183,12 @@ const AFFILIATE_TAB = { id: 'affiliate', label: 'Affiliate', icon: Handshake };
 
 function ProfileTabs({ tab, onChange, detail, tabs = PROFILE_TABS }) {
   return (
-    <div className="border-b border-slate-800 pb-3">
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Player sections">
+    <div className="-mx-4 border-b border-slate-800 px-4 pb-3 sm:mx-0 sm:px-0">
+      <div
+        className="scrollbar-hide flex gap-2 overflow-x-auto sm:flex-wrap sm:overflow-visible"
+        role="tablist"
+        aria-label="Player sections"
+      >
         {tabs.map((item) => {
           const active = tab === item.id;
           const count = item.count?.(detail);
@@ -190,7 +200,7 @@ function ProfileTabs({ tab, onChange, detail, tabs = PROFILE_TABS }) {
               role="tab"
               aria-selected={active}
               onClick={() => onChange(item.id)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                 active
                   ? 'border-indigo-400 bg-indigo-500/15 text-indigo-200'
                   : 'border-slate-700 bg-slate-950/50 text-slate-400 hover:border-slate-600 hover:text-slate-200'
@@ -217,7 +227,7 @@ function ProfileTabs({ tab, onChange, detail, tabs = PROFILE_TABS }) {
 
 function Panel({ title, children }) {
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:p-4">
       <h4 className="mb-3 font-display text-sm font-bold text-white">{title}</h4>
       {children}
     </section>
@@ -240,7 +250,41 @@ function PanelTable({ title, columns, rows, noun, pageSize = 10 }) {
 
   return (
     <Panel title={title}>
-      <div className="overflow-x-auto rounded-lg border border-slate-800">
+      {/* Phones: one card per row. The first column is the card's heading;
+          the rest become label/value pairs in two columns. */}
+      <div className="space-y-2 md:hidden">
+        {visible?.length ? (
+          visible.map((r, i) => {
+            const [head, ...rest] = columns;
+            return (
+              <div key={r.id ?? i} className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    {head.label}
+                  </span>
+                  <span className="min-w-0 truncate text-sm font-semibold text-white">{head.render(r)}</span>
+                </div>
+                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-800 pt-2">
+                  {rest.map((c) => (
+                    <div key={c.label} className="min-w-0">
+                      <dt className="truncate text-[10px] uppercase tracking-wide text-slate-500">{c.label}</dt>
+                      <dd className="min-w-0 break-words text-xs font-medium tabular-nums text-slate-200">
+                        {c.render(r)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            );
+          })
+        ) : (
+          <p className="rounded-lg border border-dashed border-slate-800 px-3 py-6 text-center text-sm text-slate-500">
+            No records found
+          </p>
+        )}
+      </div>
+
+      <div className="hidden overflow-x-auto rounded-lg border border-slate-800 md:block">
         <table className="w-full min-w-max text-left text-sm">
           <thead>
             <tr className="border-b border-slate-800 bg-slate-950/60">
@@ -538,12 +582,110 @@ export function SportsBetDetailModal({ bet, onClose }) {
   );
 }
 
+const plTone = (n) =>
+  Number(n) > 0 ? 'text-emerald-400' : Number(n) < 0 ? 'text-rose-400' : 'text-white';
+
+/** Identity, headline figures and account actions at the top of the profile. */
+function ProfileHeader({ d }) {
+  const display = d.full_name || d.username || '?';
+  const total = (d.main_balance || 0) + (d.bonus_balance || 0);
+  const stats = [
+    ['Deposits', inr(d.deposit_amount), 'text-white'],
+    ['Withdrawals', inr(d.withdraw_amount), 'text-white'],
+    ['Net profit', inr(d.net_profit), plTone(d.net_profit)],
+    ['Total plays', Number(d.total_plays ?? 0).toLocaleString('en-IN'), 'text-white'],
+  ];
+  return (
+    <section className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60">
+      <div className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-indigo-600 font-display text-lg font-bold uppercase text-white">
+            {display.slice(0, 1)}
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="truncate font-display text-base font-bold text-white sm:text-lg">{display}</h4>
+              <StatusBadge status={d.account_status} />
+            </div>
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+              <span className="font-medium text-slate-300">@{d.username}</span>
+              <span className="text-slate-600">·</span>
+              <span className="font-mono">#{d.id}</span>
+              {d.phone && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span className="font-mono">{d.phone}</span>
+                </>
+              )}
+              {d.country_code && (
+                <span className="rounded bg-slate-800 px-1.5 py-px text-[10px] font-semibold text-slate-300">
+                  {d.country_code}
+                </span>
+              )}
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">Joined {fmtDate(d.created_at)}</p>
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-2.5 sm:min-w-[11rem] sm:text-right">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Total balance</p>
+          <p className="font-display text-xl font-bold tabular-nums text-white">{inr(total)}</p>
+          <p className="text-[11px] text-slate-500">Real {inr(d.main_balance)}</p>
+        </div>
+      </div>
+
+      <dl className="grid grid-cols-2 gap-px border-t border-slate-800 bg-slate-800 sm:grid-cols-4">
+        {stats.map(([label, value, tone]) => (
+          <div key={label} className="min-w-0 bg-slate-900 px-4 py-2.5">
+            <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</dt>
+            <dd className={`truncate text-sm font-bold tabular-nums ${tone}`}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+
+    </section>
+  );
+}
+
+/** Account actions, pinned in the modal footer so they stay in reach while the
+ *  profile scrolls. Icon-over-label tiles on phones, a button row from sm up. */
+function ProfileActions({ d, onEdit, onResetPassword, onDuplicateAccounts, onKickOut, onFreeze }) {
+  const frozen = d.account_status === 'suspended';
+  const actions = [
+    { label: 'Edit user', short: 'Edit', icon: Pencil, onClick: onEdit, tone: 'border-indigo-500 bg-indigo-600 text-white hover:bg-indigo-500' },
+    { label: 'Reset password', short: 'Password', icon: KeyRound, onClick: onResetPassword, tone: 'border-slate-700 text-slate-200 hover:border-slate-600 hover:bg-slate-800' },
+    { label: 'Duplicates', short: 'Duplicates', icon: Users, onClick: onDuplicateAccounts, tone: 'border-slate-700 text-slate-200 hover:border-slate-600 hover:bg-slate-800' },
+    { label: 'Kick out', short: 'Kick out', icon: LogOut, onClick: onKickOut, tone: 'border-amber-500/40 text-amber-300 hover:bg-amber-500/10' },
+    frozen
+      ? { label: 'Unfreeze account', short: 'Unfreeze', icon: ShieldCheck, onClick: onFreeze, tone: 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10' }
+      : { label: 'Freeze account', short: 'Freeze', icon: Snowflake, onClick: onFreeze, tone: 'border-rose-500/40 text-rose-300 hover:bg-rose-500/10' },
+  ];
+  return (
+    <div className="grid w-full grid-cols-5 gap-1.5 sm:flex sm:w-auto sm:flex-wrap sm:justify-end sm:gap-2">
+      {actions.map(({ label, short, icon: Icon, onClick, tone }) => (
+        <button
+          key={label}
+          type="button"
+          title={label}
+          onClick={() => onClick?.(d)}
+          className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg border px-1 py-2 text-[10px] font-semibold leading-none transition sm:flex-row sm:gap-1.5 sm:px-3 sm:text-sm ${tone}`}
+        >
+          <Icon className="h-4 w-4 shrink-0" />
+          <span className="max-w-full truncate sm:hidden">{short}</span>
+          <span className="hidden sm:inline">{label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // User Details, grouped into three columns of near-equal height:
 // account identity · money · activity. Each row is [label, value].
 function detailColumns(d) {
   return [
     {
       key: 'account',
+      title: 'Account',
+      icon: UserRound,
       rows: [
         ['Id', d.id],
         ['Username', d.username],
@@ -557,6 +699,8 @@ function detailColumns(d) {
     },
     {
       key: 'balances',
+      title: 'Wallets',
+      icon: Wallet,
       rows: [
         ['Balance', inr((d.main_balance || 0) + (d.bonus_balance || 0))],
         ['Real Balance', inr(d.main_balance)],
@@ -570,6 +714,8 @@ function detailColumns(d) {
     },
     {
       key: 'activity',
+      title: 'Activity & referrals',
+      icon: Users,
       rows: [
         ['Gross Profit', inr(d.gross_profit)],
         ['Net Profit', inr(d.net_profit)],
@@ -628,7 +774,20 @@ export default function PlayerProfileModal({
       // dialog stacked on top of it being dismissed.
       onClose={() => !selectedBet && !editingRound && !assigning && onClose?.()}
       title="User Details"
+      subtitle={d.username ? `@${d.username} · #${d.id}` : undefined}
       size="2xl"
+      footer={
+        !loading && d.username ? (
+          <ProfileActions
+            d={d}
+            onEdit={onEdit}
+            onResetPassword={onResetPassword}
+            onDuplicateAccounts={onDuplicateAccounts}
+            onKickOut={onKickOut}
+            onFreeze={onFreeze}
+          />
+        ) : null
+      }
     >
       {loading || !d.username ? (
         <div className="space-y-3">
@@ -639,31 +798,23 @@ export default function PlayerProfileModal({
       ) : (
         <div className="space-y-4">
           {/* ---------------- User Details — always on screen ---------------- */}
-          <Panel title="User Details">
-            {/* Three themed columns of near-equal height. Defining them as data
-                rather than three hand-written blocks keeps the panel balanced when
-                fields are added or removed — the previous hardcoded split drifted
-                to 6/10/7 rows once a few fields were dropped. */}
-            <div className="grid gap-x-8 md:grid-cols-3">
-              {detailColumns(d).map((column) => (
-                <div key={column.key}>
-                  {column.rows.map(([label, value]) => (
-                    <DetailRow key={label} label={label} value={value} />
-                  ))}
-                </div>
-              ))}
-            </div>
+          <ProfileHeader d={d} />
 
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
-              <Button onClick={() => onEdit?.(d)}>Edit User</Button>
-              <Button onClick={() => onResetPassword?.(d)}>Reset Password</Button>
-              <Button onClick={() => onDuplicateAccounts?.(d)}>Duplicate Accounts</Button>
-              <Button onClick={() => onKickOut?.(d)}>Kick Out</Button>
-              <Button onClick={() => onFreeze?.(d)}>
-                {d.account_status === 'suspended' ? 'Unfreeze Account' : 'Freeze Account'}
-              </Button>
-            </div>
-          </Panel>
+          {/* Three themed groups of near-equal height. Defining them as data
+              keeps the groups balanced when fields are added or removed. */}
+          <div className="grid gap-3 md:grid-cols-3">
+            {detailColumns(d).map(({ key, title, icon: Icon, rows }) => (
+              <section key={key} className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 pb-2 pt-3">
+                <h4 className="mb-1 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <Icon className="h-3.5 w-3.5 text-indigo-400" />
+                  {title}
+                </h4>
+                {rows.map(([label, value]) => (
+                  <DetailRow key={label} label={label} value={value} />
+                ))}
+              </section>
+            ))}
+          </div>
 
           <ProfileTabs tab={tab} onChange={setTab} detail={d} tabs={tabs} />
 
@@ -727,7 +878,7 @@ export default function PlayerProfileModal({
           {/* ---------------- Bonuses ---------------- */}
           {tab === 'bonuses' && (
           <PanelTable
-            title="Recevied Bonuses"
+            title="Received Bonuses"
             rows={d.received_bonuses}
             noun="bonus"
             columns={[

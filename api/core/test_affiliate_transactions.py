@@ -22,7 +22,6 @@ from core.affiliate_models import AffiliateExtra
 from core.affiliate_services import save_program_settings
 from core.models import Transaction, User
 from core.services import hash_password, start_admin_session
-from core.test_affiliate_managers import setUpModule as _load_schema
 from core.test_affiliate_portal_players import Base
 
 PORTAL = '/api/v1/affiliate/transactions'
@@ -30,10 +29,6 @@ S = Transaction.Status
 DEPOSIT, WITHDRAWAL = Transaction.TxType.DEPOSIT, Transaction.TxType.WITHDRAWAL
 SECRETS = ('UTR-SECRET-123', 'NOTE-SECRET', 'DECLINE-SECRET', 'psp-secret-9',
            'https://proof.example/secret.png', 'upi-secret')
-
-
-def setUpModule():
-    _load_schema()
 
 
 def money(amount, count):

@@ -24,16 +24,11 @@ from core.affiliate_services import get_program_settings, save_program_settings
 from core.auth_jwt import sign_token
 from core.models import Game, GameProvider, GameRound, Transaction, User
 from core.services import hash_password, start_admin_session
-from core.test_affiliate_managers import setUpModule as _load_schema
 
 L = AffiliateCommissionLedger
 MONDAY = date(2031, 1, 13)
 TUESDAY = MONDAY + timedelta(days=1)
 WEDNESDAY = MONDAY + timedelta(days=2)
-
-
-def setUpModule():
-    _load_schema()
 
 
 def at(day: date, hour: int, minute: int = 0):

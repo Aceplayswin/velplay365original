@@ -24,6 +24,17 @@ const COLUMNS = [
   },
 ];
 
+// Summary strip: label + value only (counts over the rows on screen).
+const summary = (rows, total) => {
+  const visible = rows.filter((r) => r.is_visible).length;
+  return [
+    { label: 'Rules', value: total.toLocaleString('en-IN') },
+    { label: 'Visible', value: visible, tone: 'text-emerald-400' },
+    { label: 'Hidden', value: rows.length - visible, tone: 'text-slate-400' },
+    { label: 'Methods', value: new Set(rows.map((r) => r.method).filter(Boolean)).size },
+  ];
+};
+
 const FORM = [
   { name: 'method_id', label: 'Payment method ID', type: 'number' },
   { name: 'country_code', label: 'Country code', placeholder: 'IN' },
@@ -38,13 +49,15 @@ export default function FrontendRulesPage() {
   return (
     <CrudPage
       title="Front End Configuration Rules"
-      subtitle="Control which payment methods appear in the cashier, and in what order."
+      subtitle="Cashier visibility and order"
       path="/api/v1/admin/bo/frontend-rules"
       createPath="/api/v1/admin/bo/frontend-rules/create"
       columns={COLUMNS}
       formFields={FORM}
       tableTitle="Front End Rules"
       createLabel="Add rule"
+      itemLabel="rule"
+      summary={summary}
     />
   );
 }

@@ -43,6 +43,7 @@ from core.affiliate_models import (Affiliate, AffiliateAuditLog, AffiliateClick,
                                    AffiliatePayout, AffiliatePayoutMethod,
                                    AffiliateReferral, Notification)
 from core.auth_jwt import sign_token
+from core.login_protection import verify_password
 from core.models import GameRound, PlatformSetting, Transaction, User, UserSetting
 from core.services import _check_password, hash_password
 from tenants.state import get_current_tenant_id, tenant_atomic
@@ -889,7 +890,7 @@ def _login_payload(affiliate: Affiliate) -> dict:
     }
 
 
-def login(email: str, password: str, *, ip=None) -> dict:
+def login(email: str, password: str, *, ip=None, request=None) -> dict:
     """Step one of login. Returns either a session or a 2FA challenge.
 
     The identifier is an email address or, failing that, the affiliate code.
@@ -898,9 +899,7 @@ def login(email: str, password: str, *, ip=None) -> dict:
     identifier = (email or '').strip()
     if not affiliate and identifier and '@' not in identifier:
         affiliate = Affiliate.objects.filter(code__iexact=identifier).first()
-    if not affiliate or not affiliate.password_hash:
-        raise ValueError('Invalid credentials')
-    if not _check_password(password, affiliate.password_hash):
+    if not verify_password('affiliate', email, affiliate, password, request):
         raise ValueError('Invalid credentials')
 
     # Status is checked only after the password, so a wrong password and a

@@ -25,8 +25,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from unittest import mock
 
-from django.conf import settings
-from django.db import DatabaseError, connection
+from django.db import connection
 from django.db.models import Q, Sum
 from django.db.models.functions import Abs
 from django.test import TestCase
@@ -54,22 +53,6 @@ from core.services import (
     list_users,
 )
 
-ER_EMPTY_QUERY = 1065
-
-
-def setUpModule():
-    if connection.vendor != 'mysql':
-        return
-    schema = (settings.BASE_DIR / 'database' / 'init.sql').read_text(encoding='utf-8')
-    schema = schema.split('\nDELIMITER ', 1)[0]
-    with connection.cursor() as cursor:
-        for statement in schema.split(';\n'):
-            try:
-                cursor.execute(statement)
-            except DatabaseError as exc:
-                if exc.args[0] != ER_EMPTY_QUERY:
-                    raise
-    connection.close()
 
 
 def _legacy_player_list_figures(user_ids: list[int]) -> dict[int, dict]:

@@ -39,8 +39,8 @@ const NAV = [
 
 export function Theme5BrandMark({ name, compact = false }) {
   const branding = useBranding();
-  const label = name || branding.product_name || 'VELPLAY365';
-  // First letter of each of the first two words: "Velplay365" -> "V", "Velplay Casino" -> "VC".
+  const label = name || branding.product_name || 'MAHAKAL WORLD';
+  // First letter of each of the first two words: "Mahakal World" -> "MW".
   const initials = label
     .split(/\s+/)
     .filter(Boolean)

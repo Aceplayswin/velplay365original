@@ -15,7 +15,6 @@ from django.test import TestCase
 from core import bank_accounts
 from core.models import PlayerBankAccount, Transaction, User, UserSetting, Wallet
 from core.services import hash_password, login_user
-from core.test_affiliate_managers import setUpModule as _load_schema
 
 ACCOUNTS = '/api/v1/wallet/bank-accounts'
 WITHDRAW = '/api/v1/wallet/withdraw'
@@ -33,10 +32,6 @@ SBI = {
     'ifsc': 'SBIN0004321',
     'bankName': 'State Bank of India',
 }
-
-
-def setUpModule():
-    _load_schema()
 
 
 class Base(TestCase):

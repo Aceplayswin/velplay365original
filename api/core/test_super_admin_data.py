@@ -19,8 +19,6 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from django.conf import settings
-from django.db import DatabaseError, connection
 from django.test import RequestFactory, TestCase
 
 from core import super_admin_data as data
@@ -34,7 +32,6 @@ from core.models import (Affiliate, AffiliateManager, AffiliateManagerAssignment
 from core.services import _check_password, hash_password
 from services.signing import build_signing_string, sign_message
 
-ER_EMPTY_QUERY = 1065
 BASE = '/api/v1/webhooks/super-admin'
 KEY_ID = 'sak_console_test'
 RESOLVED = SimpleNamespace(product_id=7, name='Test Product', status='active', db_alias='')
@@ -51,21 +48,6 @@ def _key_pair():
 
 
 PRIVATE_PEM, PUBLIC_PEM = _key_pair()
-
-
-def setUpModule():
-    if connection.vendor != 'mysql':
-        return
-    schema = (settings.BASE_DIR / 'database' / 'init.sql').read_text(encoding='utf-8')
-    schema = schema.split('\nDELIMITER ', 1)[0]
-    with connection.cursor() as cursor:
-        for statement in schema.split(';\n'):
-            try:
-                cursor.execute(statement)
-            except DatabaseError as exc:
-                if exc.args[0] != ER_EMPTY_QUERY:
-                    raise
-    connection.close()
 
 
 class Base(TestCase):
@@ -303,7 +285,7 @@ class SignedWebhookTests(Base):
         body = {'changes': {'full_name': 'Renamed'}}
         self.assertEqual(self._send('PATCH', path, body, nonce=nonce, timestamp=ts).status_code, 200)
         self.assertEqual(self._send('PATCH', path, body, nonce=nonce, timestamp=ts).status_code, 409)
-        self.assertEqual(SuperAdminWebhookNonce.objects.count(), 1)
+        self.assertEqual(SuperAdminWebhookNonce.objects.filter(key_id=KEY_ID, nonce=nonce).count(), 1)
         r = self._send('PATCH', path, {'changes': {'account_status': 'nope'}})
         self.assertEqual(r.status_code, 400)
         self.assertIn('account_status', r.json()['fields'])

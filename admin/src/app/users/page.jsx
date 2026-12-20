@@ -1,10 +1,12 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
-import { Users, Wallet, PlusCircle, MinusCircle, UserPlus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Users, Wallet, PlusCircle, MinusCircle, UserPlus, ChevronUp } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
 import PlayerProfileModal from '@/components/admin/PlayerProfileModal';
 import {
+  DateRangeInput,
   ADJUSTMENT_WALLETS,
   AdminShell,
   DataTable,
@@ -41,8 +43,34 @@ function Money({ value, tone = 'plain' }) {
         : tone === 'loss' && amount > 0
           ? 'text-rose-400'
           : 'text-slate-200';
-  return <span className={`whitespace-nowrap tabular-nums ${color}`}>{money(amount)}</span>;
+  // Zeros are dimmed so the figures that matter stand out in a wide grid.
+  const shade = amount === 0 ? 'text-slate-600' : color;
+  return <span className={`whitespace-nowrap tabular-nums ${shade}`}>{money(amount)}</span>;
 }
+
+function userHeading(r) {
+  const username = r.username || '';
+  const name = r.full_name && r.full_name !== username ? r.full_name : '';
+  return name ? `${name} (${username || '—'})` : username || '—';
+}
+
+function userAffiliate(r) {
+  const name = r.affiliate_name || r.agent_name;
+  return name ? { name, code: r.affiliate_name ? r.affiliate_code : null } : null;
+}
+
+// Figures shown on each phone card, in reading order.
+const CARD_FIGURES = [
+  ['deposits', 'Deposits'],
+  ['withdrawals', 'W/D'],
+  ['bonus_given', 'Bonus'],
+  ['total_bet', 'Bet'],
+  ['winning', 'Win', 'win'],
+  ['loss', 'Loss', 'loss'],
+  ['casino_pl', 'Casino P/L', 'pl'],
+  ['sports_pl', 'Sports P/L', 'pl'],
+  ['affiliate_earning', 'Aff. earn'],
+];
 
 function sumFooter(key, tone) {
   return (_pageRows, allRows) => (
@@ -52,6 +80,23 @@ function sumFooter(key, tone) {
     />
   );
 }
+
+// Phone totals bar: the first three are always on screen, the rest open with
+// "More". Same keys and tones as the desktop footer (sumFooter).
+const BAR_TOTALS = [
+  ['main_balance', 'Balance'],
+  ['deposits', 'Deposits'],
+  ['withdrawals', 'W/D'],
+  ['bonus_given', 'Bonus'],
+  ['total_bet', 'Bet'],
+  ['winning', 'Win', 'win'],
+  ['loss', 'Loss', 'loss'],
+  ['affiliate_earning', 'Aff. earn'],
+  ['casino_bet', 'Casino'],
+  ['casino_pl', 'Cas. P/L', 'pl'],
+  ['sports_bet', 'Sports'],
+  ['sports_pl', 'Sp. P/L', 'pl'],
+];
 
 const emptySearch = {
   dateFrom: '',
@@ -348,24 +393,44 @@ export default function AdminUsersPage() {
     }
   };
 
+  // Phone totals bar. Portalled to <body>: AdminShell's <main> keeps a
+  // transform from its fade-in animation, which would pin a `fixed` child to
+  // <main> instead of the screen.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const [totalsOpen, setTotalsOpen] = useState(false);
+  const totals = useMemo(() => {
+    const out = {};
+    BAR_TOTALS.forEach(([key]) => {
+      out[key] = (users || []).reduce((sum, row) => sum + Number(row[key] || 0), 0);
+    });
+    return out;
+  }, [users]);
+  const totalCell = ([key, label, tone]) => (
+    <div key={key} className="min-w-0 px-3 py-2">
+      <dt className="truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</dt>
+      <dd className="truncate text-sm font-bold">
+        <Money value={totals[key]} tone={tone} />
+      </dd>
+    </div>
+  );
+
   const columns = [
     {
       key: 'username',
       label: 'User',
       title: 'Name, username and mobile',
-      render: (r) => {
-        const username = r.username || '';
-        const name = r.full_name && r.full_name !== username ? r.full_name : '';
-        const heading = name ? `${name} (${username || '—'})` : username || '—';
-        return (
-          <div>
-            <div className="whitespace-nowrap font-semibold text-white">{heading}</div>
-            <div className="whitespace-nowrap font-mono text-[11px] text-slate-500">
-              {r.phone || '—'}
-            </div>
+      sticky: true,
+      render: (r) => (
+        <div className="max-w-[15rem]">
+          <div className="truncate font-semibold text-white" title={userHeading(r)}>
+            {userHeading(r)}
           </div>
-        );
-      },
+          <div className="whitespace-nowrap font-mono text-[11px] text-slate-500">
+            {r.phone || '—'}
+          </div>
+        </div>
+      ),
       sortValue: (r) => r.username || r.full_name || '',
     },
     {
@@ -373,13 +438,12 @@ export default function AdminUsersPage() {
       label: 'Affiliate',
       title: 'Affiliate / sponsor',
       render: (r) => {
-        const name = r.affiliate_name || r.agent_name;
-        if (!name) return <span className="text-slate-500">—</span>;
-        const code = r.affiliate_name ? r.affiliate_code : null;
+        const aff = userAffiliate(r);
+        if (!aff) return <span className="text-slate-600">—</span>;
         return (
-          <div>
-            <div className="font-medium text-sky-300">{name}</div>
-            {code ? <div className="font-mono text-[11px] text-slate-500">({code})</div> : null}
+          <div className="max-w-[10rem] whitespace-nowrap">
+            <div className="truncate font-medium text-sky-300" title={aff.name}>{aff.name}</div>
+            {aff.code ? <div className="font-mono text-[11px] text-slate-500">{aff.code}</div> : null}
           </div>
         );
       },
@@ -525,15 +589,65 @@ export default function AdminUsersPage() {
         columns={columns}
         rows={users}
         compact
+        stickyHeader
         onRowClick={(row) => openDetail(row.id)}
+        mobileCard={(r, i) => {
+          const aff = userAffiliate(r);
+          return (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold text-white">{userHeading(r)}</p>
+                  <p className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                    {r.phone || '—'}
+                    {r.ip ? ` · ${r.ip}` : ''}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Balance</p>
+                  <p className="text-sm font-bold">
+                    <Money value={r.main_balance} />
+                  </p>
+                </div>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
+                <span>
+                  {fmtDateOnly(r.created_at)} · {fmtTime(r.created_at)}
+                </span>
+                {aff && (
+                  <span className="min-w-0 truncate text-sky-300">
+                    {aff.name}
+                    {aff.code ? <span className="ml-1 font-mono text-slate-500">{aff.code}</span> : null}
+                  </span>
+                )}
+              </div>
+              <dl className="mt-3 grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-slate-800 bg-slate-800">
+                {CARD_FIGURES.map(([key, label, tone]) => (
+                  <div key={key} className="min-w-0 bg-slate-950 px-2 py-1.5">
+                    <dt className="truncate text-[10px] uppercase tracking-wide text-slate-500">{label}</dt>
+                    <dd className="truncate text-xs font-semibold">
+                      <Money value={r[key]} tone={tone} />
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">#{i + 1} · Tap for details</span>
+                <Button variant="secondary" size="sm" icon={Wallet} onClick={() => openAdjust(r)}>
+                  Adjust
+                </Button>
+              </div>
+            </>
+          );
+        }}
         inlineFilters
         filters={
-          <div className="flex flex-wrap items-center gap-2">
+          <>
             <Select
               aria-label="Affiliate"
               value={draft.affiliateId}
               onChange={setDraftField('affiliateId')}
-              className="w-52 text-xs"
+              className="sm:w-52 sm:flex-none"
             >
               <option value="">All affiliates</option>
               {affiliates.map((affiliate) => (
@@ -543,25 +657,14 @@ export default function AdminUsersPage() {
                 </option>
               ))}
             </Select>
-            <span className="shrink-0 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Signup Date:
-            </span>
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="date"
-                value={draft.dateFrom}
-                onChange={setDraftField('dateFrom')}
-                className="w-36 text-xs"
-              />
-              <span className="text-xs text-slate-500">to</span>
-              <Input
-                type="date"
-                value={draft.dateTo}
-                onChange={setDraftField('dateTo')}
-                className="w-36 text-xs"
-              />
-            </div>
-          </div>
+            <DateRangeInput
+              label="Signup"
+              from={draft.dateFrom}
+              to={draft.dateTo}
+              onFromChange={setDraftField('dateFrom')}
+              onToChange={setDraftField('dateTo')}
+            />
+          </>
         }
         filterActive={searchActive}
         onFilterApply={() => setApplied(draft)}
@@ -649,6 +752,40 @@ export default function AdminUsersPage() {
       </Modal>
 
       {/* Player profile popup — the full reference player screen */}
+      {/* Phone: money totals fixed to the bottom of the screen (DataTable
+          footers don't render in mobile cards). Three headline totals, the
+          rest behind "More". The spacer keeps the last card and pager clear. */}
+      {users && users.length > 0 && (
+        <>
+          <div className="h-20 md:hidden" aria-hidden />
+          {mounted && createPortal(
+            <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-700 bg-slate-950/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] backdrop-blur md:hidden">
+              {totalsOpen && (
+                <dl className="grid max-h-[45dvh] grid-cols-3 divide-x divide-y divide-slate-800 overflow-y-auto border-b border-slate-800">
+                  {BAR_TOTALS.slice(3).map(totalCell)}
+                </dl>
+              )}
+              <div className="flex items-stretch">
+                <dl className="grid min-w-0 flex-1 grid-cols-3 divide-x divide-slate-800">
+                  {BAR_TOTALS.slice(0, 3).map(totalCell)}
+                </dl>
+                <button
+                  type="button"
+                  onClick={() => setTotalsOpen((v) => !v)}
+                  aria-expanded={totalsOpen}
+                  aria-label={totalsOpen ? 'Show fewer totals' : 'Show all totals'}
+                  className="flex w-14 shrink-0 flex-col items-center justify-center gap-0.5 border-l border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-indigo-300 transition hover:bg-slate-900"
+                >
+                  <ChevronUp className={`h-4 w-4 transition-transform ${totalsOpen ? 'rotate-180' : ''}`} />
+                  {totalsOpen ? 'Less' : 'More'}
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )}
+        </>
+      )}
+
       <PlayerProfileModal
         open={!!detail}
         detail={detail}

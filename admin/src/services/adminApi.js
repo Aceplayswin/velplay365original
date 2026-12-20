@@ -114,7 +114,12 @@ export async function adminApi(path, options = {}) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error ?? 'Request failed');
+    // The parsed body and status ride along for callers that show more than
+    // the message (the Database editor marks the cells the API refused).
+    const failure = new Error(err.error ?? 'Request failed');
+    failure.status = res.status;
+    failure.data = err;
+    throw failure;
   }
   const body = await res.json();
   if ((options.method ?? 'GET').toUpperCase() !== 'GET' && typeof window !== 'undefined') {
@@ -148,6 +153,52 @@ export async function adminDownload(path, filename) {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+/**
+ * Upload a file as multipart field `file`, reporting progress (0 to 1) to
+ * `onProgress`. fetch cannot report upload progress, so this uses XHR.
+ */
+export function adminUploadFile(path, file, { onProgress } = {}) {
+  const token = getAdminToken();
+  const body = new FormData();
+  body.append('file', file);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_URL}${path}`);
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    Object.entries(dataEnvHeaders()).forEach(([name, value]) => xhr.setRequestHeader(name, value));
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded / e.total);
+      };
+    }
+    xhr.onerror = () => reject(new Error('Upload failed: the server could not be reached'));
+    xhr.onload = async () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        // Not JSON (a proxy error page): use the status below.
+      }
+      if (xhr.status === 401) {
+        await signOutAfter401({ json: async () => data });
+        reject(new Error('Session expired'));
+        return;
+      }
+      if (xhr.status === 413) {
+        reject(new Error(data.error ?? 'The file is larger than the server accepts'));
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(data.error ?? (xhr.statusText || 'Upload failed')));
+        return;
+      }
+      window.dispatchEvent(new CustomEvent(ADMIN_WRITE_EVENT, { detail: { path } }));
+      resolve(data);
+    };
+    xhr.send(body);
+  });
 }
 
 export async function adminUploadImage(file) {

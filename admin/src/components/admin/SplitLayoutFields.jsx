@@ -194,8 +194,7 @@ export function CardFormFields({ form, setForm, noun, imageId, imagePlaceholder,
       />
       {split && (
         <p className="-mt-2 text-xs text-slate-500">
-          The whole image is always shown, never cropped. Best fit: 1200×750 (16:10). A wider image
-          gets a soft blurred fill above and below it.
+          Never cropped · best fit 1200×750
         </p>
       )}
 
@@ -241,8 +240,8 @@ export function CardFormFields({ form, setForm, noun, imageId, imagePlaceholder,
           label="Button text"
           hint={
             form.link_url
-              ? 'Leave blank to show “View offer”.'
-              : 'The button only shows when a Link URL is set.'
+              ? 'Blank = “View offer”'
+              : 'Needs a Link URL'
           }
         >
           <Input
@@ -258,9 +257,6 @@ export function CardFormFields({ form, setForm, noun, imageId, imagePlaceholder,
         <div>
           <span className={sectionLabel}>Preview</span>
           <SplitPreview form={form} />
-          <p className="mt-1.5 text-xs text-slate-500">
-            On phones the card stacks: image on top, text below.
-          </p>
         </div>
       )}
     </>

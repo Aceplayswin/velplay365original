@@ -12,9 +12,9 @@ const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 const outfit = Outfit({ subsets: ['latin'], variable: '--font-outfit' });
 
 export const metadata = {
-  title: 'Velplay365',
+  title: 'Mahakal World',
   description: 'Play casino, sports, slots, lottery and AI games',
-  applicationName: 'Velplay365',
+  applicationName: 'Mahakal World',
   // Installable PWA. The manifest itself is branded per product at /manifest.webmanifest
   // (src/app/manifest.js); these are the build-time defaults, re-pointed to the
   // brand's logo/name at runtime by useBranding.
@@ -23,7 +23,7 @@ export const metadata = {
     capable: true,
     // Opaque dark status bar so standalone content never hides under the notch.
     statusBarStyle: 'black',
-    title: 'Velplay365',
+    title: 'Mahakal World',
   },
   icons: {
     icon: [

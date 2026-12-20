@@ -26,16 +26,11 @@ from core.models import Transaction, User
 from core.services import start_admin_session
 from core.test_affiliate_assignment import DAY
 from core.test_affiliate_assignment import Base as AssignmentBase
-from core.test_affiliate_managers import setUpModule as _load_schema
 from core.test_affiliate_ngr import MONDAY, TUESDAY, WEDNESDAY, Base, at
 
 L = AffiliateCommissionLedger
 TODAY = date(2031, 2, 1)
 SUNDAY = MONDAY + timedelta(days=6)
-
-
-def setUpModule():
-    _load_schema()
 
 
 class VerifyBase(Base):

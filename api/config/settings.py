@@ -26,6 +26,7 @@ MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.middleware.common.CommonMiddleware',
+    'core.graphql_rate_limit.GraphQLRateLimitMiddleware',
     # Resolve the tenant (and activate its DB) before auth/feature code runs.
     'middleware.tenant.TenantResolverMiddleware',
     'core.middleware.JWTAuthenticationMiddleware',
@@ -35,6 +36,11 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = 'config.urls'
+LOGIN_CAPTCHA_VERIFIER = os.getenv('LOGIN_CAPTCHA_VERIFIER', '')
+GRAPHQL_REQUESTS_PER_MINUTE = int(os.getenv('GRAPHQL_REQUESTS_PER_MINUTE', '60'))
+GRAPHQL_TRUSTED_PROXIES = {
+    ip.strip() for ip in os.getenv('GRAPHQL_TRUSTED_PROXIES', '').split(',') if ip.strip()
+}
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
@@ -128,6 +134,13 @@ DEMO_CATALOG_MAX_AGE = int(os.getenv('DEMO_CATALOG_MAX_AGE', '300'))
 DEMO_AUTO_SETUP = os.getenv('DEMO_AUTO_SETUP', '1').strip().lower() not in (
     '0', 'false', 'no', 'off',
 )
+
+# --- Database backups (System > Backups, core/db_backups.py) ---
+# Data-only snapshots of the live database, made on the schedule set in the
+# console (cron runs `manage.py db_backup scheduled` every 15 minutes). They
+# hold player data and password hashes: keep the folder private and outside
+# anything the web server serves. Deployments leave it in place.
+DB_BACKUP_DIR = Path(os.getenv('DB_BACKUP_DIR') or BASE_DIR / 'backups')
 
 # --- Control plane (Super Admin) ---
 # Where to fetch this product's control-plane config, and the api_key that both
@@ -262,6 +275,16 @@ LOGGING = {
             'level': 'INFO',
             'encoding': 'utf-8',
         },
+        # Database backups: each backup, restore and retention deletion.
+        'db_backups_file': {
+            'class': 'core.logging_handlers.WatchedRotatingFileHandler',
+            'filename': str(LOG_DIR / 'db_backups.log'),
+            'maxBytes': 5 * 1024 * 1024,
+            'backupCount': 5,
+            'formatter': 'game',
+            'level': 'INFO',
+            'encoding': 'utf-8',
+        },
     },
     'loggers': {
         'games': {
@@ -298,6 +321,11 @@ LOGGING = {
             'handlers': ['demo_file'],
             'level': 'INFO',
         },
+        # Propagates too, so a failed backup also reaches the process output.
+        'db_backups': {
+            'handlers': ['db_backups_file'],
+            'level': 'INFO',
+        },
     },
 }
 
@@ -327,9 +355,10 @@ for _table, _filename in {
         'propagate': False,
     }
 
-# Schema is applied via SQL (database/init.sql per tenant, database/master.sql
-# for the control plane), so Django migrations are disabled for both apps.
-MIGRATION_MODULES = {'core': None, 'tenants': None}
+# Core migrations start at the shipped MySQL schema. Demo mirrors live via
+# demo_db sync; tenants has no database models of its own.
+MIGRATION_MODULES = {'tenants': None}
+TEST_RUNNER = 'core.test_runner.MySQLTestRunner'
 
 # TEMPORARY (development): allow every origin regardless of DEBUG so the
 # frontend never hits a CORS preflight failure. django-cors-headers reflects

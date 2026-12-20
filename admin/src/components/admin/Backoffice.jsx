@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, X, Inbox } from 'lucide-react';
+import { Calendar, Hash, ListFilter, Loader2, Search, X, Inbox } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
 import {
   AdminShell,
@@ -91,18 +91,103 @@ export function useBackofficeData(path, applied, { page = 0, pageSize = 25, enab
  * The reference "filter panel": a responsive grid of inputs with Search and
  * Cancel. `fields` describes the inputs so a page never repeats the wiring.
  */
+const FIELD_ICON = { select: ListFilter, date: Calendar, number: Hash };
+
+/**
+ * Compact search bar for short filter sets (up to three fields): each field is
+ * one bordered control with its label and an icon inside, and Search / Clear
+ * share its height at the end of the row. Stacks on phones.
+ */
+function InlineFilterBar({ fields, values, onChange, onClear, busy }) {
+  const control =
+    'h-full min-w-0 flex-1 bg-transparent py-2.5 pr-3 text-base text-white outline-none placeholder-slate-500 [color-scheme:dark] sm:text-sm';
+  return (
+    <div className="flex flex-col gap-2 lg:flex-row lg:items-stretch">
+      <div className={`grid min-w-0 flex-1 gap-2 ${fields.length > 1 ? 'sm:grid-cols-2' : ''} ${fields.length > 2 ? 'lg:grid-cols-3' : ''}`}>
+        {fields.map((f) => {
+          const Icon = FIELD_ICON[f.type] ?? Search;
+          return (
+            <label
+              key={f.name}
+              className="flex min-w-0 items-center gap-2.5 rounded-lg border border-slate-700 bg-slate-950 pl-3 transition focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 hover:border-slate-600"
+            >
+              <Icon className="h-4 w-4 shrink-0 text-slate-500" />
+              <span className="shrink-0 whitespace-nowrap text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                {f.label}
+              </span>
+              <span className="h-5 w-px shrink-0 bg-slate-800" aria-hidden />
+              {f.type === 'select' ? (
+                <select
+                  value={values[f.name] ?? ''}
+                  onChange={(e) => onChange(f.name, e.target.value)}
+                  className={`${control} cursor-pointer font-medium`}
+                >
+                  {(f.options ?? []).map((o) => (
+                    <option key={o.value} value={o.value} className="bg-slate-900">
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type={f.type ?? 'text'}
+                  placeholder={f.placeholder}
+                  value={values[f.name] ?? ''}
+                  onChange={(e) => onChange(f.name, e.target.value)}
+                  className={control}
+                  {...(f.inputProps ?? {})}
+                />
+              )}
+            </label>
+          );
+        })}
+      </div>
+      <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex">
+        <button
+          type="submit"
+          disabled={busy}
+          className="inline-flex items-center justify-center gap-2 rounded-lg border border-indigo-500 bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+          Search
+        </button>
+        <button
+          type="button"
+          onClick={onClear}
+          className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 hover:text-white"
+        >
+          <X className="h-4 w-4" />
+          Clear
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function FilterPanel({ fields, values, onChange, onSearch, onClear, busy, children }) {
   const submit = (e) => {
     e.preventDefault();
     onSearch?.();
   };
 
+  // A short filter set becomes a one-row search bar; longer sets keep the
+  // labelled grid with the buttons underneath.
+  if (fields.length <= 3 && !children) {
+    return (
+      <Card className="p-2 sm:p-2.5">
+        <form onSubmit={submit}>
+          <InlineFilterBar fields={fields} values={values} onChange={onChange} onClear={onClear} busy={busy} />
+        </form>
+      </Card>
+    );
+  }
+
   return (
-    <Card className="p-5">
+    <Card className="p-3.5 sm:p-5">
       <form onSubmit={submit}>
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
           {fields.map((f) => (
-            <Field key={f.name} label={f.label} className={f.span ? 'xl:col-span-2' : ''}>
+            <Field key={f.name} label={f.label} className={f.span ? 'sm:col-span-2' : ''}>
               {f.type === 'select' ? (
                 <Select
                   value={values[f.name] ?? ''}
@@ -129,7 +214,7 @@ export function FilterPanel({ fields, values, onChange, onSearch, onClear, busy,
 
         {children}
 
-        <div className="mt-5 flex flex-wrap items-center gap-2">
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:mt-5 sm:flex sm:flex-wrap sm:items-center">
           <Button type="submit" icon={Search} busy={busy}>
             Search
           </Button>
@@ -174,6 +259,14 @@ export function ResultTable({
   emptyHint,
   actions,
   note,
+  // Optional phone layout for each row (see DataTable's mobileCard).
+  mobileCard,
+  // Optional row click (DataTable ignores clicks on buttons / inputs).
+  onRowClick,
+  emptyIcon = Inbox,
+  // Fixed headings (+ totals row) with the rows scrolling inside, like /users.
+  // On by default: every ResultTable is a full-page list.
+  stickyHeader = true,
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   const from = total === 0 ? 0 : page * pageSize + 1;
@@ -182,7 +275,7 @@ export function ResultTable({
   return (
     <Card className="overflow-hidden">
       {(title || actions) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3.5 sm:px-5 sm:py-4">
           <div>
             <h2 className="font-display text-sm font-bold text-white">{title}</h2>
             {note && <p className="mt-1 text-xs text-slate-500">{note}</p>}
@@ -192,7 +285,7 @@ export function ResultTable({
       )}
 
       {error ? (
-        <div className="p-5">
+        <div className="p-3 sm:p-5">
           <ErrorState message={error} onRetry={onRetry} />
         </div>
       ) : (
@@ -201,16 +294,20 @@ export function ResultTable({
             columns={columns}
             rows={rows ?? []}
             loading={loading}
+            embedded
+            mobileCard={mobileCard}
+            onRowClick={onRowClick}
+            stickyHeader={stickyHeader}
             paginate={false}
             serialNumber={false}
             emptyMessage={emptyMessage}
             emptyHint={emptyHint}
-            emptyIcon={Inbox}
+            emptyIcon={emptyIcon}
           />
 
           {/* Server-side pager. Hidden while a single page covers everything. */}
           {total > pageSize && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 px-5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 px-4 py-3 sm:gap-3 sm:px-5">
               <p className="text-xs text-slate-500">
                 Showing {from}–{to} of {total}
               </p>
@@ -239,7 +336,7 @@ export function ResultTable({
           )}
 
           {total > 0 && total <= pageSize && (
-            <div className="border-t border-slate-800 px-5 py-3">
+            <div className="border-t border-slate-800 px-4 py-3 sm:px-5">
               <p className="text-xs text-slate-500">Total Records : ({total})</p>
             </div>
           )}
@@ -309,7 +406,7 @@ export function SearchPage({
 
   return (
     <AdminShell title={title} subtitle={subtitle} actions={headerActions}>
-      <div className="space-y-5">
+      <div className="space-y-3 sm:space-y-5">
         <FilterPanel
           fields={fields}
           values={draft}

@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Handshake, Info, UserCheck, UserX } from 'lucide-react';
+import { ArrowRight, Check, Handshake, Info, Search, UserCheck, UserX } from 'lucide-react';
 import { adminApi, isDemoMode } from '@/services/adminApi';
 import { canDo, canView } from '@/components/admin/access';
 import {
@@ -23,7 +23,6 @@ import {
   ErrorState,
   Field,
   Modal,
-  Select,
   StatusBadge,
   Textarea,
   fmtDate,
@@ -90,6 +89,8 @@ function ActionBadge({ action }) {
     </span>
   );
 }
+
+const initialsOf = (name = '') => String(name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('') || '?';
 
 const playerLabel = (r) => {
   const name = r.full_name && r.full_name !== r.username ? r.full_name : '';
@@ -180,6 +181,46 @@ export function historyColumns({ showPlayer = false, onPlayerClick } = {}) {
     },
   );
   return columns;
+}
+
+/** Phone layout for a list of changes: one card per change instead of a wide table. */
+export function historyMobileCard({ showPlayer = false, onPlayerClick } = {}) {
+  return (r) => {
+    const { heading, sub } = playerLabel(r);
+    const player = (
+      <>
+        <span className="block truncate font-semibold text-white">{heading}</span>
+        <span className="block truncate font-mono text-[11px] text-slate-500">ID {r.user_id}{sub ? ` · ${sub}` : ''}</span>
+      </>
+    );
+    return (
+      <>
+        <div className="flex items-start justify-between gap-3">
+          <ActionBadge action={r.action} />
+          <span className="text-right text-[11px] text-slate-500">{fmtDate(r.assigned_at)}</span>
+        </div>
+        {showPlayer && (
+          <div className="mt-2 min-w-0 text-sm">
+            {onPlayerClick ? (
+              <button type="button" onClick={() => onPlayerClick(r.user_id)} className="block w-full min-w-0 text-left">
+                {player}
+              </button>
+            ) : player}
+          </div>
+        )}
+        <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm">
+          <div className="min-w-0"><p className="text-[9px] uppercase tracking-wider text-slate-500">From</p><AffiliateTag affiliate={r.from_affiliate} muted /></div>
+          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+          <div className="min-w-0"><p className="text-[9px] uppercase tracking-wider text-slate-500">To</p><AffiliateTag affiliate={r.to_affiliate} /></div>
+        </div>
+        <p className="mt-2 text-xs text-slate-400">
+          By <span className="font-medium text-emerald-400">{r.assigned_by_label || '—'}</span>
+          {r.ip_address ? <span className="font-mono text-slate-500"> · {r.ip_address}</span> : null}
+        </p>
+        {r.reason && <p className="mt-1 break-words text-xs text-slate-300">{r.reason}</p>}
+      </>
+    );
+  };
 }
 
 /** Approved affiliates for the picker, fetched once per open modal. */
@@ -293,36 +334,94 @@ export function AssignAffiliateModal({ open, player, onClose, onSaved }) {
       }
     >
       <form id="assign-affiliate-form" onSubmit={submit} className="space-y-4">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3.5 py-3">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Current affiliate
-          </p>
-          <div className="mt-1 text-sm">
-            <AffiliateTag affiliate={current} />
+        {/* From → To at a glance */}
+        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+          <div className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Current</p>
+            <div className="mt-0.5 min-w-0 text-sm"><AffiliateTag affiliate={current} muted /></div>
+          </div>
+          <ArrowRight className="h-4 w-4 shrink-0 text-slate-500" />
+          <div className={`min-w-0 rounded-lg border px-3 py-2.5 ${
+            removing ? 'border-rose-500/30 bg-rose-500/10' : chosen ? 'border-indigo-500/40 bg-indigo-500/10' : 'border-dashed border-slate-700'}`}
+          >
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">New</p>
+            <div className="mt-0.5 min-w-0 text-sm">
+              {removing
+                ? <span className="font-medium text-rose-300">No affiliate</span>
+                : chosen
+                  ? <AffiliateTag affiliate={chosen} />
+                  : <span className="text-slate-500">Pick below</span>}
+            </div>
           </div>
         </div>
 
         <Field label="New affiliate" required hint="Only approved affiliates are listed.">
-          <input
-            type="search"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter by name, code or ID…"
-            className="mb-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-          />
-          <Select value={target} onChange={(e) => setTarget(e.target.value)} disabled={loading}>
-            <option value="">{loading ? 'Loading affiliates…' : 'Choose an affiliate'}</option>
-            {current && <option value="none">— No affiliate (remove) —</option>}
-            {options.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-                {a.code ? ` (${a.code})` : ''} · #{a.id}
-              </option>
-            ))}
-          </Select>
-          {!loading && filter && !options.length && (
-            <span className="mt-1.5 block text-xs text-amber-400">No approved affiliate matches “{filter}”.</span>
-          )}
+          <div className="relative mb-2">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter by name, code or ID…"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-3.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            />
+          </div>
+          <div role="radiogroup" aria-label="New affiliate" className="max-h-60 divide-y divide-slate-800 overflow-y-auto rounded-lg border border-slate-800">
+            {loading ? (
+              <p className="px-3 py-6 text-center text-sm text-slate-500">Loading affiliates…</p>
+            ) : (
+              <>
+                {current && (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={removing}
+                    onClick={() => setTarget('none')}
+                    className={`flex w-full items-center gap-3 border-l-2 px-3 py-2.5 text-left transition-colors ${
+                      removing ? 'border-rose-500 bg-rose-500/10' : 'border-transparent hover:bg-slate-800/40'}`}
+                  >
+                    <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-rose-500/15 text-rose-300">
+                      <UserX className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1 text-sm font-medium text-rose-300">No affiliate (remove)</span>
+                    {removing && <Check className="h-4 w-4 shrink-0 text-rose-300" />}
+                  </button>
+                )}
+                {options.map((a) => {
+                  const on = target === String(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => setTarget(String(a.id))}
+                      className={`flex w-full items-center gap-3 border-l-2 px-3 py-2.5 text-left transition-colors ${
+                        on ? 'border-indigo-500 bg-indigo-500/[0.08]' : 'border-transparent hover:bg-slate-800/40'}`}
+                    >
+                      <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-[11px] font-bold uppercase ${
+                        on ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}
+                      >
+                        {initialsOf(a.name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-white">{a.name}</span>
+                        <span className="block truncate font-mono text-[11px] text-slate-500">
+                          {a.code ? `${a.code} · ` : ''}#{a.id}
+                        </span>
+                      </span>
+                      {on && <Check className="h-4 w-4 shrink-0 text-indigo-300" />}
+                    </button>
+                  );
+                })}
+                {!options.length && (
+                  <p className="px-3 py-6 text-center text-xs text-amber-400">
+                    {filter ? `No approved affiliate matches “${filter}”.` : 'No other approved affiliates.'}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
         </Field>
 
         {(removing || chosen) && (
@@ -455,15 +554,22 @@ export function PlayerAffiliatePanel({
   return (
     <div className="space-y-4">
       {showPlayer && (
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h3 className="font-display text-base font-bold text-white">
-            {player.username || `User #${player.id}`}
-          </h3>
-          <span className="font-mono text-xs text-slate-500">ID {player.id}</span>
-          {player.full_name && player.full_name !== player.username && (
-            <span className="text-sm text-slate-400">{player.full_name}</span>
-          )}
-          <StatusBadge status={player.account_status} />
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-700 text-sm font-bold uppercase text-white">
+            {initialsOf(player.username || player.full_name)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="truncate font-display text-base font-bold text-white">
+                {player.username || `User #${player.id}`}
+              </h3>
+              <StatusBadge status={player.account_status} />
+            </div>
+            <p className="mt-0.5 truncate text-xs text-slate-500">
+              <span className="font-mono">ID {player.id}</span>
+              {player.full_name && player.full_name !== player.username && <> · {player.full_name}</>}
+            </p>
+          </div>
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
@@ -485,16 +591,21 @@ export function PlayerAffiliatePanel({
               <AffiliateTag affiliate={current} />
               {current?.status && current.status !== 'approved' && <StatusBadge status={current.status} />}
             </div>
-            {sourceText && <p className="mt-1 text-xs text-slate-500">{sourceText}</p>}
+            {sourceText && (
+              <p className="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-md bg-slate-800/70 px-2 py-0.5 text-[11px] text-slate-400">
+                <Info className="h-3 w-3 shrink-0" /><span className="min-w-0 break-words">{sourceText}</span>
+              </p>
+            )}
           </div>
         </div>
         {canEdit && (
-          <div className="flex flex-col items-end gap-1">
+          <div className="flex w-full flex-col gap-1 sm:w-auto sm:items-end">
             <Button
               icon={UserCheck}
               onClick={() => setEditing(true)}
               disabled={!player.assignable}
               size={compact ? 'sm' : 'md'}
+              className="w-full sm:w-auto"
             >
               {current ? 'Change affiliate' : 'Assign affiliate'}
             </Button>
@@ -508,9 +619,23 @@ export function PlayerAffiliatePanel({
       </div>
 
       <div>
-        <h4 className="mb-2 font-display text-sm font-bold text-white">Assignment history</h4>
+        <div className="mb-2 flex items-center gap-2">
+          <h4 className="font-display text-sm font-bold text-white">Assignment history</h4>
+          <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-slate-400">{history.length}</span>
+        </div>
+        {history.length === 0 && !loading ? (
+          <div className="rounded-lg border border-slate-800 bg-slate-950/40 px-4 py-6 text-center">
+            <p className="text-sm font-medium text-slate-300">No changes yet</p>
+            <p className="mt-1 text-xs text-slate-500">
+              {current
+                ? 'This player still has the affiliate they signed up through.'
+                : 'Staff have never assigned an affiliate to this player.'}
+            </p>
+          </div>
+        ) : (
         <DataTable
           columns={historyColumns()}
+          mobileCard={historyMobileCard()}
           rows={history}
           loading={loading}
           serialNumber={false}
@@ -524,6 +649,7 @@ export function PlayerAffiliatePanel({
               : 'Staff have never assigned an affiliate to this player.'
           }
         />
+        )}
       </div>
 
       <AssignAffiliateModal

@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
+  Check,
   Copy,
   KeyRound,
   Pencil,
@@ -36,6 +37,7 @@ import {
 } from '@/components/admin/AdminShell';
 import { canDo } from '@/components/admin/access';
 import { adminApi } from '@/services/adminApi';
+import { MiniGrid, SummaryStrip, TabEmpty } from '@/components/admin/DetailUI';
 import { AFFILIATE_MANAGER_URL } from '@/services/tenant';
 import { WinLoss } from '../_components/affiliateColumns';
 import { useDateRange } from './_components/dateRange';
@@ -56,6 +58,33 @@ function generatePassword(length = 12) {
 }
 
 const fmtCount = (n) => Number(n || 0).toLocaleString('en-IN');
+const initialsOf = (name = '') => name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('') || '?';
+
+const STATUS_DOT = { active: 'bg-emerald-400', suspended: 'bg-rose-500' };
+
+/** Avatar with initials and a status light, name and login ID. */
+function ManagerIdentity({ r, link = true }) {
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      <span className="relative shrink-0">
+        <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-700 text-xs font-bold uppercase text-white">
+          {initialsOf(r.name)}
+        </span>
+        <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full ring-2 ring-slate-900 ${STATUS_DOT[r.status] || 'bg-slate-500'}`} />
+      </span>
+      <div className="min-w-0">
+        {link ? (
+          <Link href={`/affiliates/managers/${r.id}`} className="block truncate font-medium text-white hover:text-indigo-300">
+            {r.name}
+          </Link>
+        ) : (
+          <p className="truncate font-medium text-white">{r.name}</p>
+        )}
+        <p className="truncate font-mono text-xs text-slate-500">{r.login_id}</p>
+      </div>
+    </div>
+  );
+}
 
 async function copyText(text) {
   try {
@@ -303,6 +332,7 @@ function AssignModal({ row, onClose, onSaved }) {
   const { data, loading, error, reload } = useAdminData(`${BASE}/assignable`);
   const [selected, setSelected] = useState(() => new Set());
   const [query, setQuery] = useState('');
+  const [view, setView] = useState('all'); // all | selected | unassigned | other
   const [busy, setBusy] = useState(false);
 
   const records = useMemo(() => data?.records ?? [], [data]);
@@ -311,13 +341,26 @@ function AssignModal({ row, onClose, onSaved }) {
     setSelected(new Set(records.filter((r) => r.manager_id === row.id).map((r) => r.id)));
   }, [records, row.id]);
 
+  const inView = (r, v) => ({
+    all: true,
+    selected: selected.has(r.id),
+    unassigned: !r.manager_id,
+    other: !!r.manager_id && r.manager_id !== row.id,
+  }[v]);
+
   const shown = useMemo(() => {
     const term = query.trim().toLowerCase();
-    if (!term) return records;
-    return records.filter((r) =>
-      [r.name, r.code, r.company, r.manager_name].some((v) => v && v.toLowerCase().includes(term)),
-    );
-  }, [records, query]);
+    return records.filter((r) => inView(r, view) && (!term
+      || [r.name, r.code, r.company, r.manager_name].some((v) => v && v.toLowerCase().includes(term))));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [records, query, view, selected, row.id]);
+
+  const VIEWS = [
+    ['all', 'All'],
+    ['selected', 'Selected'],
+    ['unassigned', 'Unassigned'],
+    ['other', 'With another manager'],
+  ].map(([id, label]) => [id, label, records.filter((r) => inView(r, id)).length]);
 
   const moving = records.filter((r) => selected.has(r.id) && r.manager_id && r.manager_id !== row.id).length;
   const allShownSelected = shown.length > 0 && shown.every((r) => selected.has(r.id));
@@ -360,10 +403,16 @@ function AssignModal({ row, onClose, onSaved }) {
       subtitle="They will see only the affiliates ticked here."
       footer={
         <>
-          <p className="mr-auto self-center text-xs text-slate-400">
-            {selected.size} selected
-            {moving > 0 && ` · ${moving} will move from another manager`}
-          </p>
+          <div className="mr-auto flex flex-wrap items-center gap-1.5 self-center text-xs">
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2.5 py-1 font-semibold text-indigo-300 ring-1 ring-inset ring-indigo-500/20">
+              <Check className="h-3 w-3" /> {selected.size} selected
+            </span>
+            {moving > 0 && (
+              <span className="rounded-full bg-amber-500/10 px-2.5 py-1 font-semibold text-amber-300 ring-1 ring-inset ring-amber-500/20">
+                {moving} moving
+              </span>
+            )}
+          </div>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           <Button busy={busy} disabled={loading || !!error} onClick={save}>Save assignments</Button>
         </>
@@ -373,67 +422,107 @@ function AssignModal({ row, onClose, onSaved }) {
         <ErrorState message={error} onRetry={reload} />
       ) : (
         <>
-          <div className="relative mb-3">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-            <Input
-              className="pl-9"
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by name, code, company or manager…"
-            />
+          {/* Search and filters stay in view while the list scrolls */}
+          <div className="sticky -top-px z-10 -mx-1 mb-3 space-y-2.5 bg-slate-900 px-1 pb-2 pt-px">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <Input
+                className="pl-9"
+                autoFocus
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by name, code, company or manager…"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="scrollbar-hide flex min-w-0 flex-1 gap-1.5 overflow-x-auto">
+                {VIEWS.map(([id, label, count]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setView(id)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset transition ${
+                      view === id
+                        ? 'bg-indigo-600 text-white ring-indigo-500'
+                        : 'bg-slate-950 text-slate-400 ring-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {label}
+                    <span className={`tabular-nums ${view === id ? 'text-indigo-200' : 'text-slate-500'}`}>{count}</span>
+                  </button>
+                ))}
+              </div>
+              {shown.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleShown}
+                  className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-indigo-400 transition hover:bg-indigo-500/10 hover:text-indigo-300"
+                >
+                  {allShownSelected ? 'Clear' : 'Select'} all {shown.length}
+                </button>
+              )}
+            </div>
           </div>
 
           {loading ? (
             <p className="py-10 text-center text-sm text-slate-400">Loading affiliates…</p>
           ) : records.length === 0 ? (
-            <p className="py-10 text-center text-sm text-slate-400">
+            <p className="rounded-xl border border-slate-800 bg-slate-950/40 py-10 text-center text-sm text-slate-400">
               There are no approved affiliates to assign yet.
             </p>
           ) : shown.length === 0 ? (
-            <p className="py-10 text-center text-sm text-slate-400">No affiliates match that search.</p>
+            <p className="rounded-xl border border-slate-800 bg-slate-950/40 py-10 text-center text-sm text-slate-400">
+              No affiliates match this search or filter.
+            </p>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={toggleShown}
-                className="mb-2 text-xs font-semibold text-indigo-400 hover:text-indigo-300"
-              >
-                {allShownSelected ? 'Clear' : 'Select'} all {shown.length} shown
-              </button>
-              <ul className="divide-y divide-slate-800 rounded-lg border border-slate-800">
-                {shown.map((r) => {
-                  const checked = selected.has(r.id);
-                  const heldElsewhere = r.manager_id && r.manager_id !== row.id;
-                  return (
-                    <li key={r.id}>
-                      <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-slate-800/50">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggle(r.id)}
-                          className="h-4 w-4 shrink-0 accent-indigo-500"
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium text-white">{r.name}</span>
-                          <span className="block truncate text-xs text-slate-500">
-                            {r.code}
-                            {r.company ? ` · ${r.company}` : ''}
-                            {` · ${r.tier_label}`}
-                          </span>
+            <ul className="divide-y divide-slate-800 overflow-hidden rounded-xl border border-slate-800">
+              {shown.map((r) => {
+                const checked = selected.has(r.id);
+                const heldElsewhere = r.manager_id && r.manager_id !== row.id;
+                return (
+                  <li key={r.id}>
+                    <label
+                      className={`flex cursor-pointer items-center gap-3 border-l-2 px-3 py-2.5 transition-colors ${
+                        checked ? 'border-indigo-500 bg-indigo-500/[0.07]' : 'border-transparent hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggle(r.id)}
+                        className="h-4 w-4 shrink-0 accent-indigo-500"
+                      />
+                      <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-xs font-bold uppercase ${
+                        checked ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}`}
+                      >
+                        {initialsOf(r.name)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-white">{r.name}</span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-slate-500">
+                          <span className="font-mono">{r.code}</span>
+                          {r.company && <span className="truncate">· {r.company}</span>}
+                          <span className="rounded bg-orange-500/10 px-1.5 text-[10px] font-semibold text-orange-300">{r.tier_label}</span>
+                          {heldElsewhere && (
+                            <span className={`rounded px-1.5 text-[10px] font-semibold sm:hidden ${checked ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-800 text-slate-400'}`}>
+                              {checked ? `Moves from ${r.manager_name}` : `With ${r.manager_name}`}
+                            </span>
+                          )}
                         </span>
-                        {heldElsewhere && (
-                          <span className="hidden shrink-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-xs text-amber-300 sm:inline">
-                            {checked ? `Moves from ${r.manager_name}` : `With ${r.manager_name}`}
-                          </span>
-                        )}
-                        <StatusBadge status={r.status} />
-                      </label>
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
+                      </span>
+                      {heldElsewhere && (
+                        <span className={`hidden shrink-0 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset sm:inline ${
+                          checked ? 'bg-amber-500/10 text-amber-300 ring-amber-500/30' : 'bg-slate-800/60 text-slate-400 ring-slate-700'}`}
+                        >
+                          {checked ? `Moves from ${r.manager_name}` : `With ${r.manager_name}`}
+                        </span>
+                      )}
+                      <span className="shrink-0"><StatusBadge status={r.status} /></span>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </>
       )}
@@ -500,15 +589,9 @@ export default function AffiliateManagersPage() {
   const columns = [
     {
       key: 'name',
+      sticky: true, // pinned left while the table scrolls sideways
       label: 'Manager',
-      render: (r) => (
-        <div>
-          <Link href={`/affiliates/managers/${r.id}`} className="font-medium text-white hover:text-indigo-300">
-            {r.name}
-          </Link>
-          <p className="font-mono text-xs text-slate-500">{r.login_id}</p>
-        </div>
-      ),
+      render: (r) => <ManagerIdentity r={r} />,
     },
     {
       key: 'email',
@@ -531,7 +614,11 @@ export default function AffiliateManagersPage() {
     {
       key: 'assigned_count',
       label: 'Affiliates',
-      render: (r) => <span className="font-semibold text-white">{r.assigned_count}</span>,
+      render: (r) => (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-2.5 py-0.5 text-xs font-semibold text-indigo-300 ring-1 ring-inset ring-indigo-500/20">
+          <Users className="h-3 w-3" />{r.assigned_count}
+        </span>
+      ),
     },
     // Totals across every affiliate assigned to this manager, for the chosen dates.
     {
@@ -605,8 +692,8 @@ export default function AffiliateManagersPage() {
         </div>
       ),
     },
-    { key: 'last_login_at', label: 'Last login', render: (r) => fmtDate(r.last_login_at) },
-    { key: 'created_at', label: 'Created', render: (r) => fmtDate(r.created_at) },
+    { key: 'last_login_at', label: 'Last login', render: (r) => <span className="whitespace-nowrap">{fmtDate(r.last_login_at)}</span> },
+    { key: 'created_at', label: 'Created', render: (r) => <span className="whitespace-nowrap">{fmtDate(r.created_at)}</span> },
     {
       key: 'actions',
       label: '',
@@ -642,6 +729,53 @@ export default function AffiliateManagersPage() {
     },
   ];
 
+  // Phones: one card per manager instead of a 15-column table.
+  const mobileCard = (r) => (
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <ManagerIdentity r={r} link={false} />
+        <StatusBadge status={r.status} />
+      </div>
+      <MiniGrid
+        cols="grid-cols-3"
+        items={[
+          ['Affiliates', fmtCount(r.assigned_count)],
+          ['Clicks', fmtCount(r.totals?.clicks)],
+          ['Signups / FTDs', `${fmtCount(r.totals?.signups)} / ${fmtCount(r.totals?.ftds)}`],
+          ['Deposits', inr(r.totals?.deposits)],
+          ['Win/Loss', <WinLoss key="wl" value={r.totals?.win_loss} />],
+          ['Mgr commission', <span key="mc" className="text-emerald-400">{inr(r.totals?.manager_commission)}</span>],
+        ]}
+      />
+      {(r.email || r.phone) && (
+        <p className="mt-2 truncate text-[11px] text-slate-500">{[r.email, r.phone].filter(Boolean).join(' · ')}</p>
+      )}
+      {(may('edit') || may('delete')) && (
+        <div className="mt-3 space-y-1.5">
+          {may('edit') && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <Button variant="secondary" size="sm" icon={Users} className="py-2" onClick={() => setAssignRow(r)}>Assign</Button>
+              <Button variant="secondary" size="sm" icon={KeyRound} className="py-2" onClick={() => setPasswordRow(r)}>Password</Button>
+            </div>
+          )}
+          <div className="flex gap-1.5">
+            {may('edit') && (
+              <>
+                <Button variant="secondary" size="sm" icon={Pencil} className="py-2" aria-label={`Edit ${r.name}`} onClick={() => setEditing(r)} />
+                <Button variant="secondary" size="sm" className="flex-1 py-2" onClick={() => toggleStatus(r)}>
+                  {r.status === 'active' ? 'Suspend' : 'Reactivate'}
+                </Button>
+              </>
+            )}
+            {may('delete') && (
+              <Button variant="secondary" size="sm" icon={Trash2} className="py-2 text-slate-400 hover:text-rose-400 max-sm:ml-auto" aria-label={`Delete ${r.name}`} onClick={() => remove(r)} />
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   if (error) {
     return (
       <AdminShell title="Affiliate Managers" subtitle="Logins for the affiliate-manager panel">
@@ -651,27 +785,46 @@ export default function AffiliateManagersPage() {
   }
 
   const unassigned = data?.unassigned_affiliates ?? 0;
+  const records = data?.records ?? [];
+  const sum = (k) => records.reduce((t, r) => t + Number(r.totals?.[k] || 0), 0);
+  const summary = [
+    { label: 'Managers', value: fmtCount(records.length) },
+    { label: 'Active', value: fmtCount(records.filter((r) => r.status === 'active').length), tone: 'text-emerald-400' },
+    { label: 'Assigned affiliates', value: fmtCount(records.reduce((t, r) => t + Number(r.assigned_count || 0), 0)) },
+    { label: 'Unassigned', value: fmtCount(unassigned), tone: unassigned ? 'text-amber-400' : undefined },
+    { label: 'Deposits', value: inr(sum('deposits')) },
+    { label: 'Manager commission', value: inr(sum('manager_commission')), tone: 'text-emerald-400' },
+  ];
 
   return (
     <AdminShell
       title="Affiliate Managers"
-      subtitle={
-        data
-          ? `${unassigned} affiliate${unassigned === 1 ? '' : 's'} without a manager · Figures for ${dates.label}`
-          : 'Logins for the affiliate-manager panel'
-      }
+      subtitle="Logins for the affiliate-manager panel"
       actions={
         may('create') && (
           <Button icon={Plus} onClick={() => setEditing('new')}>New manager</Button>
         )
       }
     >
+      <div className="space-y-3 sm:space-y-4">
+      {data && <SummaryStrip cells={summary} cols="sm:grid-cols-3 xl:grid-cols-6" />}
+
+      {data && records.length === 0 ? (
+        <TabEmpty
+          icon={UserCog}
+          title="No affiliate managers yet"
+          hint="Create a login, then choose which affiliates that person can see."
+          action={may('create') && <Button icon={Plus} onClick={() => setEditing('new')}>Create manager</Button>}
+        />
+      ) : (
       <DataTable
+        stickyHeader
         columns={columns}
-        rows={data?.records ?? []}
+        rows={records}
         loading={loading}
+        mobileCard={mobileCard}
         onRowClick={(r) => router.push(`/affiliates/managers/${r.id}`)}
-        {...dates.tableProps}
+        toolbar={dates.bar}
         searchable
         searchKeys={['name', 'login_id', 'email', 'phone']}
         searchPlaceholder="Search by name, login ID, email…"
@@ -680,6 +833,8 @@ export default function AffiliateManagersPage() {
         emptyMessage="No affiliate managers yet"
         emptyHint="Create a login, then choose which affiliates that person can see."
       />
+      )}
+      </div>
 
       {editing && (
         <ManagerFormModal

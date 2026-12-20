@@ -44,6 +44,7 @@ from core.affiliate_services import (ZERO, _attach_player_identity, _dt_range, _
                                      money, serialize_ledger_entry, serialize_payout,
                                      serialize_referral)
 from core.auth_jwt import sign_token
+from core.login_protection import verify_password
 from core.models import Transaction
 from core.services import _check_password, hash_password
 from tenants.state import get_current_tenant_id, tenant_atomic
@@ -678,9 +679,9 @@ def _start_session(manager: AffiliateManager, *extra_fields) -> str:
                       tenant=get_current_tenant_id())
 
 
-def login(login_id, password, *, ip=None) -> dict:
+def login(login_id, password, *, ip=None, request=None) -> dict:
     manager = AffiliateManager.objects.filter(login_id=_normalize_login(login_id)).first()
-    if not manager or not _check_password(str(password or ''), manager.password_hash):
+    if not verify_password('affiliate_manager', login_id, manager, password, request):
         raise ValueError('Invalid login ID or password')
     # After the password check, so a wrong password and a suspended account look
     # the same to someone probing login IDs.

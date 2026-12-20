@@ -16,9 +16,21 @@ const SERIES = [
   { key: 'withdrawals', label: 'Withdrawals', color: '#8b5cf6', axis: 'right' },
 ];
 
-const H = 240;
-const PAD = { top: 10, right: 48, bottom: 26, left: 40 };
-const PLOT_H = H - PAD.top - PAD.bottom;
+// Layout per container width: phones get a shorter chart, tighter gutters,
+// smaller labels and fewer gridlines so nothing overlaps.
+function layoutFor(w) {
+  if (w < 480) return { H: 190, PAD: { top: 8, right: 34, bottom: 22, left: 26 }, font: 10, ticks: 4 };
+  if (w < 768) return { H: 220, PAD: { top: 10, right: 40, bottom: 24, left: 32 }, font: 11, ticks: 5 };
+  return { H: 240, PAD: { top: 10, right: 48, bottom: 26, left: 40 }, font: 12, ticks: 8 };
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "2026-12-12" → "12 Dec" (anything else is shown as-is). */
+function shortDate(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v ?? ''));
+  return m ? `${+m[3]} ${MONTHS[+m[2] - 1] ?? m[2]}` : v;
+}
 
 /** "Nice" axis maximum + tick step so gridlines land on round numbers. */
 function niceScale(rawMax, targetTicks = 8) {
@@ -70,7 +82,11 @@ export default function TrendsChart({ data }) {
     return () => ro.disconnect();
   }, [hasRows]);
 
+  const { H, PAD, font, ticks } = layoutFor(W);
   const PLOT_W = W - PAD.left - PAD.right;
+  const PLOT_H = H - PAD.top - PAD.bottom;
+  // Show every x label only when there is room (~44px each); else every other.
+  const xEvery = rows.length > 1 && PLOT_W / (rows.length - 1) < 44 ? 2 : 1;
 
   const { left, right, lines, xAt } = useMemo(() => {
     const leftMax = Math.max(
@@ -81,8 +97,8 @@ export default function TrendsChart({ data }) {
       ...rows.flatMap((r) => [Number(r.deposits) || 0, Number(r.withdrawals) || 0]),
       0,
     );
-    const left = niceScale(leftMax);
-    const right = niceScale(rightMax);
+    const left = niceScale(leftMax, ticks);
+    const right = niceScale(rightMax, ticks);
 
     const xAt = (i) =>
       rows.length <= 1 ? PAD.left + PLOT_W / 2 : PAD.left + (i / (rows.length - 1)) * PLOT_W;
@@ -97,7 +113,7 @@ export default function TrendsChart({ data }) {
     }));
 
     return { left, right, lines, xAt };
-  }, [rows, PLOT_W]);
+  }, [rows, PLOT_W, PLOT_H, PAD.left, PAD.top, ticks]);
 
   if (!rows.length) {
     return <p className="py-16 text-center text-sm text-slate-500">No trend data yet</p>;
@@ -108,11 +124,11 @@ export default function TrendsChart({ data }) {
 
   return (
     <div>
-      <div className="mb-1 flex flex-wrap items-center justify-center gap-4">
+      <div className="mb-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5">
         {SERIES.map((s) => (
           <span key={s.key} className="flex items-center gap-1.5 text-[11px] text-slate-300">
             <span
-              className="block h-2.5 w-6 rounded-sm border-2"
+              className="block h-2.5 w-4 rounded-sm border-2 sm:w-6"
               style={{ borderColor: s.color }}
             />
             {s.label}
@@ -160,12 +176,12 @@ export default function TrendsChart({ data }) {
           {leftTicks.map((t) => (
             <text
               key={`lt${t}`}
-              x={PAD.left - 12}
+              x={PAD.left - 6}
               y={PAD.top + PLOT_H - (t / left.max) * PLOT_H}
               textAnchor="end"
               dominantBaseline="middle"
               className="fill-slate-400"
-              fontSize="12"
+              fontSize={font}
             >
               {fmtTick(t)}
             </text>
@@ -173,28 +189,28 @@ export default function TrendsChart({ data }) {
           {rightTicks.map((t) => (
             <text
               key={`rt${t}`}
-              x={W - PAD.right + 12}
+              x={W - PAD.right + 6}
               y={PAD.top + PLOT_H - (t / right.max) * PLOT_H}
               textAnchor="start"
               dominantBaseline="middle"
               className="fill-slate-400"
-              fontSize="12"
+              fontSize={font}
             >
               {fmtTick(t)}
             </text>
           ))}
-          {rows.map((r, i) => (
+          {rows.map((r, i) => (i % xEvery !== 0 && i !== rows.length - 1 ? null : (
             <text
               key={`x${r.date ?? i}`}
               x={xAt(i)}
-              y={PAD.top + PLOT_H + 21}
-              textAnchor="middle"
+              y={PAD.top + PLOT_H + font + 8}
+              textAnchor={i === 0 ? 'start' : i === rows.length - 1 ? 'end' : 'middle'}
               className="fill-slate-400"
-              fontSize="12"
+              fontSize={font}
             >
-              {r.date ?? r.label}
+              {shortDate(r.date ?? r.label)}
             </text>
-          ))}
+          )))}
 
           {lines.map((s) => (
             <g key={s.key}>

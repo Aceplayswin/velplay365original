@@ -1,11 +1,12 @@
 'use client';
 
 // The date range the affiliate-manager pages report on. It sits in the table's
-// search row: preset buttons plus From / To, applied as soon as they change.
+// search row: a Period dropdown plus From / To, applied as soon as they change.
 // Both ends default to today, or to "All time" (no dates) when allowAllTime.
 
 import { useState } from 'react';
-import { Button, Input } from '@/components/admin/AdminShell';
+import { DateRangeInput } from '@/components/admin/AdminShell';
+import { PeriodSelect } from '@/components/admin/DetailUI';
 
 const toYmd = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -46,10 +47,12 @@ const ALL_TIME = ['All time', () => ['', '']];
 function DateRangeBar({ range, onChange, allowAllTime }) {
   const today = localToday();
   const presets = allowAllTime ? [ALL_TIME, ...PRESETS] : PRESETS;
-  const active = presets.find(([, make]) => {
+  // Filter-bar standard: one Period dropdown (no row of preset buttons) +
+  // From / To, both 42px tall.
+  const options = presets.map(([label, make]) => {
     const [from, to] = make(today);
-    return from === range.from && to === range.to;
-  })?.[0];
+    return { label, from, to };
+  });
 
   // Keep the range in order: moving one end past the other moves both.
   // From "All time", picking one end fills the other with today or the same day.
@@ -60,38 +63,14 @@ function DateRangeBar({ range, onChange, allowAllTime }) {
 
   return (
     <>
-      {presets.map(([label, make]) => (
-        <Button
-          key={label}
-          size="sm"
-          variant={active === label ? 'primary' : 'secondary'}
-          onClick={() => {
-            const [from, to] = make(today);
-            onChange({ from, to });
-          }}
-        >
-          {label}
-        </Button>
-      ))}
-      <div className="flex items-center gap-1.5">
-        <Input
-          type="date"
-          aria-label="From date"
-          className="w-40"
-          value={range.from}
-          max={today}
-          onChange={(e) => setFrom(e.target.value)}
-        />
-        <span className="text-xs text-slate-500">to</span>
-        <Input
-          type="date"
-          aria-label="To date"
-          className="w-40"
-          value={range.to}
-          max={today}
-          onChange={(e) => setTo(e.target.value)}
-        />
-      </div>
+      <PeriodSelect options={options} from={range.from} to={range.to} onChange={onChange} />
+      <DateRangeInput
+        from={range.from}
+        to={range.to}
+        max={today}
+        onFromChange={(e) => setFrom(e.target.value)}
+        onToChange={(e) => setTo(e.target.value)}
+      />
     </>
   );
 }

@@ -17,10 +17,10 @@ import {
 } from 'lucide-react';
 import { adminApi } from '@/services/adminApi';
 import { useNotificationRefresh } from '@/services/adminNotifications';
-import CashierTabs, {
-  CASHIER_STATUS_OPTIONS,
-  CashierRangeBar,
-  CashierTotal,
+import {
+  CashierFilterBar,
+  cashierMobileCard,
+  CashierTotalBar,
   cashierTabCount,
 } from '@/components/admin/CashierTabs';
 import { playerLabel } from '@/components/admin/PlayerPicker';
@@ -85,6 +85,16 @@ function localDateISO(d = new Date()) {
 /** A request still awaiting review — the only kind that can be actioned. */
 const isPending = (r) => r?.status === 'pending' || r?.status === 'processing';
 
+// Row fields the filter bar's search text looks in.
+const DEPOSIT_SEARCH_KEYS = [
+  'username',
+  'full_name',
+  'reference_number',
+  'affiliate_name',
+  'adjusted_by',
+  'cashier_category_label',
+];
+
 /** A manual wallet adjustment: listed here, but never a payment deposit. */
 const isManual = (r) => !!r?.adjustment_category;
 
@@ -97,6 +107,9 @@ export default function AdminDepositsPage() {
   const [category, setCategory] = useState('');
   // One player's deposits ({ id, username, full_name }), or everyone's.
   const [player, setPlayer] = useState(null);
+  // The filter bar's search text (filters the table rows) and payment method.
+  const [term, setTerm] = useState('');
+  const [method, setMethod] = useState('');
   const today = localDateISO();
   const dateParams = useMemo(() => {
     const params = new URLSearchParams();
@@ -247,34 +260,13 @@ export default function AdminDepositsPage() {
       // A manual deduction shows as −₹, in red.
       render: (r) => <CashierAmount row={r} />,
       sortValue: (r) => Number(r.signed_amount ?? r.amount) || 0,
-      // Approved payment deposits (a Pending or Rejected tab adds its own
-      // rows); when the list spans several pages the grand total of every
-      // matching row is shown underneath. Manual adjustments are never added
-      // in: they have their own cards above.
-      footer: (pageRows, allRows) => (
-        <CashierTotal
-          pageRows={pageRows}
-          allRows={allRows}
-          tab={tab}
-          noun="deposit"
-          counted={(r) => !isManual(r)}
-        >
-          {allRows.some(isManual) && (
-            <p className="text-xs font-normal text-slate-500">
-              Payment deposits only; manual adjustments excluded
-            </p>
-          )}
-        </CashierTotal>
-      ),
+      // Totals live in the full-width bar under the table (summaryBar).
     },
     {
       key: 'payment_method',
       label: 'Method',
       // A manual adjustment has no payment method; its Category says what it is.
       render: (r) => (isManual(r) ? <span className="text-slate-600">—</span> : r.payment_method || '—'),
-      filter: 'select',
-      filterLabel: 'Payment method',
-      filterAccessor: (r) => (isManual(r) ? null : r.payment_method),
     },
     {
       key: 'reference_number',
@@ -370,6 +362,22 @@ export default function AdminDepositsPage() {
   const manual = counts?.manual;
   const rangeChanged = dateFrom !== today || dateTo !== today;
 
+  // Payment methods present in the loaded rows (manual adjustments have none).
+  const methodOptions = useMemo(
+    () => [...new Set((items || []).filter((r) => !isManual(r)).map((r) => r.payment_method).filter(Boolean))].sort(),
+    [items],
+  );
+  // The table follows the bar's search text and method; cards don't (they come
+  // from the API for the picked player / period).
+  const shown = useMemo(() => {
+    const q = term.trim().toLowerCase();
+    return (items || []).filter((r) => {
+      if (method && (isManual(r) || r.payment_method !== method)) return false;
+      if (!q) return true;
+      return DEPOSIT_SEARCH_KEYS.some((k) => String(r[k] ?? '').toLowerCase().includes(q));
+    });
+  }, [items, term, method]);
+
   // Picking a player shows everything they requested in the range.
   const pickPlayer = (next) => {
     setPlayer(next);
@@ -444,25 +452,52 @@ export default function AdminDepositsPage() {
 
   return (
     <AdminShell title={copy.title} subtitle={copy.subtitle(cashierTabCount(counts, tab) ?? items?.length ?? 0)}>
-      <CashierRangeBar
+      <CashierFilterBar
         player={player}
         onPlayer={pickPlayer}
+        onTerm={setTerm}
+        searchPlaceholder="Search player, UTR, affiliate…"
+        tab={tab}
+        onTab={setTab}
+        counts={counts}
         dateFrom={dateFrom}
         dateTo={dateTo}
-        onDateFrom={setDateFrom}
-        onDateTo={setDateTo}
+        onDates={(from, to) => {
+          setDateFrom(from);
+          setDateTo(to);
+        }}
         onReset={
-          player || rangeChanged
+          player || rangeChanged || category || method
             ? () => {
                 const t = localDateISO();
                 setPlayer(null);
                 setDateFrom(t);
                 setDateTo(t);
+                setCategory('');
+                setMethod('');
               }
             : undefined
         }
-      />
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+      >
+        {/* Manual adjustments are always completed, so they sit under
+            Approved (and All). */}
+        <Select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className="sm:w-44 sm:flex-none">
+          {CASHIER_CATEGORY_OPTIONS.map(({ value, label }) => (
+            <option key={value || 'all'} value={value}>
+              {value ? label : 'All categories'}
+            </option>
+          ))}
+        </Select>
+        <Select aria-label="Payment method" value={method} onChange={(e) => setMethod(e.target.value)} className="sm:w-40 sm:flex-none">
+          <option value="">All methods</option>
+          {methodOptions.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </Select>
+      </CashierFilterBar>
+      <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-[11px]">
         Payment deposits
         {player && (
           <span className="normal-case tracking-normal text-slate-400">
@@ -472,17 +507,17 @@ export default function AdminDepositsPage() {
           </span>
         )}
       </p>
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:mb-5 sm:gap-3 xl:grid-cols-4">
         {cards.map((card) => (
           <StatCard key={card.label} {...card} />
         ))}
       </div>
       {/* Never part of the payment totals above: money an admin added to or
           took from a wallet by hand, per wallet and direction. */}
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+      <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-[11px]">
         Manual adjustments · not deposits
       </p>
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:mb-5 sm:gap-3 xl:grid-cols-4">
         {MANUAL_ADJUSTMENT_KINDS.map((k) => {
           const deduction = k.value.endsWith('_deduction');
           const bonus = k.value.startsWith('bonus');
@@ -504,57 +539,30 @@ export default function AdminDepositsPage() {
           );
         })}
       </div>
-      <CashierTabs tab={tab} onChange={setTab} counts={counts} />
       <DataTable
+        stickyHeader
+        // Approved payment deposits (a Pending or Rejected tab adds its own
+        // rows). Manual adjustments are never added in: they have their own
+        // cards above.
+        summaryBar={(pageRows, allRows) => (
+          <CashierTotalBar
+            pageRows={pageRows}
+            allRows={allRows}
+            tab={tab}
+            noun="deposit"
+            counted={(r) => !isManual(r)}
+            note={allRows.some(isManual) ? 'Payment deposits only; manual adjustments excluded' : undefined}
+          />
+        )}
         columns={columns}
-        rows={items}
+        rows={shown}
+        mobileCard={cashierMobileCard(columns)}
         loading={loading}
-        searchable
-        searchKeys={[
-          'username',
-          'full_name',
-          'reference_number',
-          'affiliate_name',
-          'adjusted_by',
-          'cashier_category_label',
-        ]}
-        searchPlaceholder="Search deposits…"
         noun="deposit"
         pageSize={15}
         emptyIcon={ArrowDownToLine}
-        emptyMessage={copy.empty}
+        emptyMessage={term.trim() ? `No deposits match “${term.trim()}”` : copy.empty}
         emptyHint={copy.hint}
-        filterActive={tab !== 'pending' || !!category}
-        onFilterClear={() => {
-          setTab('pending');
-          setCategory('');
-        }}
-        filters={
-          <>
-            {/* Same state as the tab strip above, so picking here moves the tab
-                and vice versa. */}
-            <Field label="Status">
-              <Select value={tab} onChange={(e) => setTab(e.target.value)}>
-                {CASHIER_STATUS_OPTIONS.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            {/* Manual adjustments are always completed, so they sit under
-                Approved (and All). */}
-            <Field label="Category">
-              <Select value={category} onChange={(e) => setCategory(e.target.value)}>
-                {CASHIER_CATEGORY_OPTIONS.map(({ value, label }) => (
-                  <option key={value || 'all'} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </>
-        }
       />
 
       {/* Payment screenshot review — the evidence behind a manual deposit.

@@ -6,7 +6,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { Calculator, Loader2, Scale } from 'lucide-react';
+import { Calculator, Inbox, Loader2, Scale } from 'lucide-react';
 import {
   DataTable,
   EmptyState,
@@ -76,58 +76,114 @@ export default function StatementsTab({ affiliateId }) {
   }
 
   const rows = data?.statements || [];
+  const formula = data?.formula || 'NGR = GGR - Bonuses - Provider fees - Payment costs';
+  // "NGR = GGR - Bonuses - …" → result "NGR" and the terms on the right.
+  const [lhs, rhs = ''] = formula.split('=').map((x) => x.trim());
+  const terms = rhs.split(/\s+[-−]\s+/).filter(Boolean);
+  const sum = (k) => rows.reduce((t, r) => t + Number(r[k] || 0), 0);
+  const summary = [
+    { label: 'Statements', value: num(rows.length), tone: 'text-white' },
+    { label: 'Open periods', value: num(rows.filter((r) => r.status === 'open').length), tone: 'text-amber-400' },
+    { label: 'Total NGR', value: money(sum('ngr')), tone: sum('ngr') < 0 ? 'text-rose-400' : 'text-white' },
+    { label: 'Total commission', value: money(sum('commission')), tone: 'text-emerald-400' },
+  ];
 
   return (
     <div className="space-y-4">
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold text-white">Commission statements</h3>
+      {/* Header: what a statement is and how NGR is worked out */}
+      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+        {/* One row: title, formula, verify action (wraps on narrow screens). */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4 sm:p-5">
+          <div className="flex shrink-0 items-center gap-3">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-indigo-500/10 text-indigo-400 ring-1 ring-inset ring-indigo-500/20">
+              <Calculator className="h-4 w-4" />
+            </span>
+            <h3 className="whitespace-nowrap font-semibold text-white">Commission statements</h3>
+          </div>
+
+          <div
+            aria-label={formula}
+            className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs max-md:order-last max-md:w-full md:border-l md:border-slate-800 md:pl-4 sm:text-sm"
+          >
+            <span className="rounded-md bg-indigo-600 px-2.5 py-1 font-semibold text-white">{lhs}</span>
+            <span className="font-semibold text-slate-500">=</span>
+            {terms.map((t, i) => (
+              <span key={t} className="contents">
+                {i > 0 && <span className="font-semibold text-slate-500">−</span>}
+                <span className={`whitespace-nowrap rounded-md px-2.5 py-1 font-medium ring-1 ring-inset ${
+                  i === 0 ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/20' : 'bg-slate-800/80 text-slate-300 ring-slate-700'}`}
+                >
+                  {t}
+                </span>
+              </span>
+            ))}
+          </div>
+
           <Link
             href={`/affiliates/verification?affiliate=${affiliateId}`}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-indigo-300 hover:text-indigo-200"
+            className="ml-auto inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-700 px-3.5 py-2 text-sm font-semibold text-slate-200 transition hover:border-indigo-500/60 hover:bg-indigo-500/10 hover:text-white"
           >
-            <Scale className="h-4 w-4" /> Verify commission
+            <Scale className="h-4 w-4 text-indigo-400" /> Verify commission
           </Link>
         </div>
-        <p className="mt-1 text-sm text-slate-400">
-          <span className="font-mono text-indigo-300">{data?.formula || 'NGR = GGR - Bonuses - Provider fees - Payment costs'}</span>
-          {' '}· one statement per commission period. A period with zero or negative NGR pays nothing, and
-          commission already approved, paid or rejected is never paid again. Click a row for the full breakdown.
-        </p>
+
       </div>
 
-      <DataTable
-        compact
-        serialNumber={false}
-        noun="statement"
-        emptyMessage="No statements yet"
-        emptyHint="The daily commission run writes one for each period with player activity."
-        onRowClick={(r) => setOpenId(r.id)}
-        columns={[
-          { key: 'period_start', label: 'Period', render: (r) => (
-            <div className="whitespace-nowrap">
-              <p className="text-white">{periodLabel(r)}</p>
-              <p className="text-xs text-slate-500">{r.cycle_label}</p>
-            </div>
-          ) },
-          { key: 'status', label: 'Status', render: (r) => (
-            <div>
-              <StatusBadge status={r.status} />
-              {r.status === 'open' && <p className="mt-1 text-xs text-slate-500">through {day(r.through_date)}</p>}
-            </div>
-          ) },
-          { key: 'players', label: 'Players', align: 'right', render: (r) => <span className="tabular-nums">{num(r.players)}</span> },
-          { key: 'ggr', label: 'GGR', align: 'right', render: (r) => <span className={`tabular-nums ${tone(r.ggr)}`}>{money(r.ggr)}</span> },
-          { key: 'bonus_cost', label: 'Bonuses', align: 'right', render: (r) => <span className="tabular-nums text-slate-400">{money(r.bonus_cost)}</span> },
-          { key: 'provider_fees', label: 'Provider fees', align: 'right', render: (r) => <span className="tabular-nums text-slate-400">{money(r.provider_fees)}</span> },
-          { key: 'payment_costs', label: 'Payment costs', align: 'right', render: (r) => <span className="tabular-nums text-slate-400">{money(r.payment_costs)}</span> },
-          { key: 'ngr', label: 'NGR', align: 'right', render: (r) => <span className={`font-semibold tabular-nums ${Number(r.ngr) < 0 ? 'text-rose-400' : 'text-white'}`}>{money(r.ngr)}</span> },
-          { key: 'rate', label: 'Rate', align: 'right', render: (r) => <span className="tabular-nums">{num(r.rate)}%</span> },
-          { key: 'commission', label: 'Commission', align: 'right', render: (r) => <span className="font-bold tabular-nums text-emerald-400">{money(r.commission)}</span> },
-          { key: 'ledger', label: 'Ledger', align: 'right', render: (r) => <LedgerCell ledger={r.ledger} /> },
-        ]}
-        rows={rows}
-      />
+      {rows.length === 0 ? (
+        <div className="flex flex-col items-center rounded-xl border border-slate-800 bg-slate-900 px-6 py-12 text-center">
+          <span className="grid h-12 w-12 place-items-center rounded-xl bg-slate-800 text-slate-400 ring-1 ring-inset ring-slate-700">
+            <Inbox className="h-6 w-6" />
+          </span>
+          <p className="mt-4 font-semibold text-white">No statements yet</p>
+          <p className="mt-1 max-w-sm text-sm text-slate-500">
+            The daily commission run writes one for each period with player activity.
+          </p>
+        </div>
+      ) : (
+        <>
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-800 bg-slate-800 sm:grid-cols-4">
+            {summary.map((c) => (
+              <div key={c.label} className="min-w-0 bg-slate-900 px-3 py-2.5 sm:px-4 sm:py-3">
+                <dt className="truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500 sm:text-[11px]">{c.label}</dt>
+                <dd className={`mt-1 truncate text-base font-bold tabular-nums leading-tight sm:text-lg ${c.tone}`}>{c.value}</dd>
+              </div>
+            ))}
+          </dl>
+
+          <DataTable
+            mobileCard="auto"
+            compact
+            serialNumber={false}
+            noun="statement"
+            emptyMessage="No statements yet"
+            onRowClick={(r) => setOpenId(r.id)}
+            columns={[
+              { key: 'period_start', label: 'Period', render: (r) => (
+                <div className="whitespace-nowrap">
+                  <p className="text-white">{periodLabel(r)}</p>
+                  <p className="text-xs text-slate-500">{r.cycle_label}</p>
+                </div>
+              ) },
+              { key: 'status', label: 'Status', render: (r) => (
+                <div>
+                  <StatusBadge status={r.status} />
+                  {r.status === 'open' && <p className="mt-1 text-xs text-slate-500">through {day(r.through_date)}</p>}
+                </div>
+              ) },
+              { key: 'players', label: 'Players', align: 'right', render: (r) => <span className="tabular-nums">{num(r.players)}</span> },
+              { key: 'ggr', label: 'GGR', align: 'right', render: (r) => <span className={`tabular-nums ${tone(r.ggr)}`}>{money(r.ggr)}</span> },
+              { key: 'bonus_cost', label: 'Bonuses', align: 'right', render: (r) => <span className="tabular-nums text-slate-400">{money(r.bonus_cost)}</span> },
+              { key: 'provider_fees', label: 'Provider fees', align: 'right', render: (r) => <span className="tabular-nums text-slate-400">{money(r.provider_fees)}</span> },
+              { key: 'payment_costs', label: 'Payment costs', align: 'right', render: (r) => <span className="tabular-nums text-slate-400">{money(r.payment_costs)}</span> },
+              { key: 'ngr', label: 'NGR', align: 'right', render: (r) => <span className={`font-semibold tabular-nums ${Number(r.ngr) < 0 ? 'text-rose-400' : 'text-white'}`}>{money(r.ngr)}</span> },
+              { key: 'rate', label: 'Rate', align: 'right', render: (r) => <span className="tabular-nums">{num(r.rate)}%</span> },
+              { key: 'commission', label: 'Commission', align: 'right', render: (r) => <span className="font-bold tabular-nums text-emerald-400">{money(r.commission)}</span> },
+              { key: 'ledger', label: 'Ledger', align: 'right', render: (r) => <LedgerCell ledger={r.ledger} /> },
+            ]}
+            rows={rows}
+          />
+        </>
+      )}
 
       {openId !== null && (
         <StatementModal affiliateId={affiliateId} statementId={openId} onClose={() => setOpenId(null)} />
@@ -183,7 +239,7 @@ function StatementModal({ affiliateId, statementId, onClose }) {
           <div className="grid gap-6 lg:grid-cols-2">
             <section>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Calculation</p>
-              <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1.5 text-sm">
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-xs sm:gap-x-6 sm:text-sm">
                 <Line label="Stakes" value={money(s.stakes)} />
                 <Line label="− Winnings" value={money(s.wins)} />
                 <Line label="GGR" value={money(s.ggr)} strong negative={Number(s.ggr) < 0} />
@@ -211,7 +267,7 @@ function StatementModal({ affiliateId, statementId, onClose }) {
 
             <section>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Where the commission went</p>
-              <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1.5 text-sm">
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-xs sm:gap-x-6 sm:text-sm">
                 <Line label="Commission for the period" value={money(s.commission)} />
                 {settled.map(([status, amount]) => (
                   <Line key={status} label={`− Already ${(SETTLED_LABELS[status] || status).toLowerCase()}`} value={money(amount)} />
@@ -255,6 +311,7 @@ function StatementModal({ affiliateId, statementId, onClose }) {
             <section>
               <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Provider fees</p>
               <DataTable
+                mobileCard="auto"
                 compact
                 paginate={false}
                 serialNumber={false}
@@ -278,6 +335,7 @@ function StatementModal({ affiliateId, statementId, onClose }) {
           <section>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Players ({num((s.players || []).length)})</p>
             <DataTable
+              mobileCard="auto"
               compact
               serialNumber={false}
               noun="player"

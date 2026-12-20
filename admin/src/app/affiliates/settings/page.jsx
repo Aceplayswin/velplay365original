@@ -6,16 +6,34 @@ import {
   Button,
   ErrorState,
   Field,
-  Input,
   Select,
-  Toggle,
   toast,
   useAdminData,
 } from '@/components/admin/AdminShell';
 import { adminApi } from '@/services/adminApi';
-import { Percent, DollarSign, Clock, ShieldAlert, Loader2 } from 'lucide-react';
+import {
+  Calculator, Clock, DollarSign, LayoutDashboard, Loader2, Network, Percent, Save, ShieldAlert, Trophy,
+} from 'lucide-react';
+import { SummaryStrip } from '@/components/admin/DetailUI';
 import NgrDeductions from './_components/NgrDeductions';
 import PortalSettings from './_components/PortalSettings';
+import { SettingCard, ToggleRow, UnitInput } from '@/components/admin/SettingsUI';
+
+// Section jump links (phone: grid, desktop: one row).
+const SECTIONS = [
+  { id: 'commission', label: 'Commission', icon: Percent },
+  { id: 'tracking', label: 'Tracking', icon: Clock },
+  { id: 'network', label: 'Network', icon: Network },
+  { id: 'payout', label: 'Payout', icon: DollarSign },
+  { id: 'fraud', label: 'Fraud', icon: ShieldAlert },
+  { id: 'ngr', label: 'NGR', icon: Calculator },
+  { id: 'portal', label: 'Portal', icon: LayoutDashboard },
+  { id: 'tiers', label: 'Tiers', icon: Trophy },
+];
+
+const CYCLE_LABEL = { weekly: 'Weekly', monthly: 'Monthly', on_demand: 'On-demand' };
+const TYPE_LABEL = { revenue_share: 'Revenue share', cpa: 'CPA', hybrid: 'Hybrid' };
+const num = (n) => Number(n || 0).toLocaleString('en-IN');
 
 /**
  * Programme-wide defaults.
@@ -75,29 +93,51 @@ export default function GlobalSettingsPage() {
     );
   }
 
+  // Display only: the Save button works the same either way.
+  const dirty = Boolean(data) && JSON.stringify(settings) !== JSON.stringify(data);
+  const numberProps = (key, extra = {}) => ({
+    value: settings[key],
+    onChange: (e) => handleChange(key, Number(e.target.value)),
+    ...extra,
+  });
+
   return (
-    <AdminShell title="Global Settings">
-      <div className="mb-6">
-        <h2 className="text-xl font-bold text-white">Global Settings</h2>
-        <p className="mt-1 text-sm text-slate-400">
-          Configure default rules, tracking, and payout limits for the entire affiliate program.
-        </p>
-      </div>
+    <AdminShell
+      title="Global Settings"
+      subtitle="Default rules, tracking and payout limits for the whole affiliate programme"
+    >
+      <form onSubmit={handleSave} className="space-y-3 sm:space-y-4">
+        {/* Current programme at a glance */}
+        <SummaryStrip
+          cols="sm:grid-cols-3 xl:grid-cols-6"
+          cells={[
+            { label: 'Default deal', value: TYPE_LABEL[settings.default_commission_type] || settings.default_commission_type || '—' },
+            { label: 'Rev share', value: `${num(settings.default_commission_rate)}%`, tone: 'text-emerald-400' },
+            { label: 'CPA', value: `₹${num(settings.default_cpa_amount)}`, tone: 'text-emerald-400' },
+            { label: 'Min payout', value: `₹${num(settings.min_payout_threshold)}`, tone: 'text-indigo-300' },
+            { label: 'Payout cycle', value: CYCLE_LABEL[settings.payout_cycle] || settings.payout_cycle || '—' },
+            { label: 'Auto-approve', value: settings.auto_approve_days ? `${num(settings.auto_approve_days)} days` : 'Off', tone: settings.auto_approve_days ? 'text-amber-300' : undefined },
+          ]}
+        />
 
-      <form onSubmit={handleSave} className="space-y-5">
+        {/* Jump to a section */}
+        <nav className="grid grid-cols-4 gap-1.5 rounded-xl border border-slate-800 bg-slate-900 p-2 lg:grid-cols-8">
+          {SECTIONS.map(({ id, label, icon: Icon }) => (
+            <a
+              key={id}
+              href={`#${id}`}
+              className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg bg-slate-950 px-1 py-2 text-[11px] font-semibold text-slate-400 ring-1 ring-inset ring-slate-800 transition hover:bg-indigo-500/10 hover:text-white hover:ring-indigo-500/50 lg:flex-row lg:gap-2 lg:px-3 lg:py-2.5 lg:text-sm"
+            >
+              <Icon className="h-4 w-4 shrink-0 text-indigo-400" />
+              <span className="truncate">{label}</span>
+            </a>
+          ))}
+        </nav>
 
-        {/* Commission Defaults */}
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
-          <div className="mb-1 flex items-center gap-2">
-            <Percent className="text-emerald-500" size={20} />
-            <h3 className="text-lg font-semibold text-white">Commission Defaults</h3>
-          </div>
-          <p className="mb-5 text-sm text-slate-400">
-            Applied to newly approved affiliates unless overridden per account.
-          </p>
-
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Default Commission Type">
+        {/* Commission defaults */}
+        <SettingCard id="commission" icon={Percent} title="Commission defaults" tone="emerald">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label="Default commission type">
               <Select
                 value={settings.default_commission_type}
                 onChange={(e) => handleChange('default_commission_type', e.target.value)}
@@ -107,121 +147,89 @@ export default function GlobalSettingsPage() {
                 <option value="hybrid">Hybrid</option>
               </Select>
             </Field>
-
-            <Field label="Rev Share (%)">
-              <Input
-                type="number"
-                value={settings.default_commission_rate}
-                onChange={(e) => handleChange('default_commission_rate', Number(e.target.value))}
-              />
+            <Field label="Rev share">
+              <UnitInput unit="%" {...numberProps('default_commission_rate')} />
             </Field>
-
-            <Field label="CPA Amount (₹)">
-              <Input
-                type="number"
-                value={settings.default_cpa_amount}
-                onChange={(e) => handleChange('default_cpa_amount', Number(e.target.value))}
-              />
-            </Field>
-
-            <Field
-              label="Minimum Deposit (₹)"
-              hint="A player must deposit at least this much before commission is processed."
-            >
-              <Input
-                type="number"
-                min="0"
-                value={settings.default_min_deposit ?? 4000}
-                onChange={(e) => handleChange('default_min_deposit', Number(e.target.value))}
-              />
-            </Field>
-
-            <Field
-              label="Within First (Deposits)"
-              hint="That amount must be reached within the player's first this-many deposits. 0 means no limit."
-            >
-              <Input
-                type="number"
-                min="0"
-                step="1"
-                value={settings.default_min_redeposits ?? 5}
-                onChange={(e) => handleChange('default_min_redeposits', Number(e.target.value))}
-              />
-            </Field>
-
-            <Field
-              label="Qualification Period (Days)"
-              hint="Both conditions must be met within this many days of signup."
-            >
-              <Input
-                type="number"
-                min="0"
-                step="1"
-                value={settings.default_qualification_period_days ?? 15}
-                onChange={(e) => handleChange('default_qualification_period_days', Number(e.target.value))}
-              />
+            <Field label="CPA amount">
+              <UnitInput unit="₹" {...numberProps('default_cpa_amount')} />
             </Field>
           </div>
-          <p className="mt-4 text-xs text-slate-500">
-            Revenue share and CPA for a referred player start only once their deposits reach the
-            minimum amount within their first this-many deposits, inside the qualification
-            period. An affiliate left at 0 inherits these.
-          </p>
-        </section>
 
-        {/* Attribution & Tracking + Payout — side by side on large screens */}
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-          <section className="rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
-            <div className="mb-5 flex items-center gap-2">
-              <Clock className="text-emerald-500" size={20} />
-              <h3 className="text-lg font-semibold text-white">Attribution & Tracking</h3>
-            </div>
-
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-              <Field
-                label="Cookie Window (Days)"
-                hint="How long after a click a signup can still be credited to that affiliate."
-              >
-                <Input
-                  type="number"
-                  value={settings.cookie_window_days}
-                  onChange={(e) => handleChange('cookie_window_days', Number(e.target.value))}
+          {/* Qualification rule, grouped so it reads as one condition */}
+          <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/40 p-3 sm:p-4">
+            <p className="mb-3 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Player qualification</p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <Field label="Minimum deposit">
+                <UnitInput
+                  unit="₹"
+                  min="0"
+                  value={settings.default_min_deposit ?? 4000}
+                  onChange={(e) => handleChange('default_min_deposit', Number(e.target.value))}
                 />
               </Field>
-
-              <Field
-                label="Click Retention (Days)"
-                hint="Unconverted clicks are purged after this. Converted clicks are kept as attribution evidence."
-              >
-                <Input
-                  type="number"
-                  min="30"
-                  value={settings.click_retention_days}
-                  onChange={(e) => handleChange('click_retention_days', Number(e.target.value))}
+              <Field label="Within first" hint="0 = no limit">
+                <UnitInput
+                  unit="deposits"
+                 
+                  min="0"
+                  step="1"
+                  value={settings.default_min_redeposits ?? 5}
+                  onChange={(e) => handleChange('default_min_redeposits', Number(e.target.value))}
+                />
+              </Field>
+              <Field label="Qualification period">
+                <UnitInput
+                  unit="days"
+                  min="0"
+                  step="1"
+                  value={settings.default_qualification_period_days ?? 15}
+                  onChange={(e) => handleChange('default_qualification_period_days', Number(e.target.value))}
                 />
               </Field>
             </div>
-          </section>
+          </div>
+        </SettingCard>
 
-          <section className="rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
-            <div className="mb-5 flex items-center gap-2">
-              <DollarSign className="text-emerald-500" size={20} />
-              <h3 className="text-lg font-semibold text-white">Payout Rules</h3>
-            </div>
-
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-              <Field
-                label="Min Payout Threshold (₹)"
-                hint="Minimum approved balance before a withdrawal can be requested. Per-affiliate terms can override this."
-              >
-                <Input
-                  type="number"
-                  value={settings.min_payout_threshold}
-                  onChange={(e) => handleChange('min_payout_threshold', Number(e.target.value))}
-                />
+        {/* Tracking + Network: equal-height pair */}
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2">
+          <SettingCard id="tracking" icon={Clock} title="Attribution & tracking" tone="sky">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Cookie window" hint="Click → signup credit">
+                <UnitInput unit="days" {...numberProps('cookie_window_days')} />
               </Field>
+              <Field label="Click retention" hint="Unconverted clicks purged">
+                <UnitInput unit="days" {...numberProps('click_retention_days', { min: '30' })} />
+              </Field>
+            </div>
+          </SettingCard>
 
-              <Field label="Allowed Payout Cycle">
+          <SettingCard id="network" icon={Network} title="Network overrides" tone="violet">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Default override rate" hint="Paid to the parent from the sub's cut">
+                <UnitInput unit="%" {...numberProps('default_override_rate', { min: '0', max: '100', step: '0.5' })} />
+              </Field>
+              <Field label="Maximum network depth" hint="Levels up the tree">
+                <UnitInput unit="levels" {...numberProps('max_override_depth', { min: '1', max: '10' })} />
+              </Field>
+            </div>
+            <div className="mt-auto pt-4">
+              <ToggleRow
+                checked={Boolean(settings.deduct_bonus_from_ngr)}
+                onChange={(v) => handleChange('deduct_bonus_from_ngr', v)}
+                label="Deduct bonus costs (legacy GGR basis only)"
+              />
+            </div>
+          </SettingCard>
+        </div>
+
+        {/* Payout + Fraud: equal-height pair */}
+        <div className="grid grid-cols-1 gap-3 sm:gap-4 xl:grid-cols-2">
+          <SettingCard id="payout" icon={DollarSign} title="Payout rules" tone="emerald">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Min payout threshold">
+                <UnitInput unit="₹" {...numberProps('min_payout_threshold')} />
+              </Field>
+              <Field label="Allowed payout cycle">
                 <Select
                   value={settings.payout_cycle}
                   onChange={(e) => handleChange('payout_cycle', e.target.value)}
@@ -231,136 +239,51 @@ export default function GlobalSettingsPage() {
                   <option value="on_demand">On-Demand (Anytime)</option>
                 </Select>
               </Field>
-
-              <Field
-                label="Auto-approve After (Days)"
-                hint="Pending entries older than this auto-approve unless a fraud flag is open. Set 0 to approve by hand."
-              >
-                <Input
-                  type="number"
-                  min="0"
-                  value={settings.auto_approve_days}
-                  onChange={(e) => handleChange('auto_approve_days', Number(e.target.value))}
-                />
+              <Field label="Auto-approve after" hint="0 = approve by hand">
+                <UnitInput unit="days" {...numberProps('auto_approve_days', { min: '0' })} />
               </Field>
-
-              <Field
-                label="Min First Deposit for CPA (₹)"
-                hint="A first deposit below this does not trigger the acquisition bounty."
-              >
-                <Input
-                  type="number"
-                  min="0"
-                  value={settings.cpa_min_deposit}
-                  onChange={(e) => handleChange('cpa_min_deposit', Number(e.target.value))}
-                />
+              <Field label="Min first deposit for CPA">
+                <UnitInput unit="₹" {...numberProps('cpa_min_deposit', { min: '0' })} />
               </Field>
             </div>
-          </section>
+          </SettingCard>
+
+          <SettingCard id="fraud" icon={ShieldAlert} title="Fraud & security controls" tone="amber" className="border-l-4 border-l-amber-500">
+            <Field label="Max referrals per IP">
+              <UnitInput unit="signups" {...numberProps('fraud_max_referrals_per_ip')} />
+            </Field>
+            <div className="mt-auto grid grid-cols-1 gap-2 pt-4">
+              <ToggleRow
+                checked={Boolean(settings.fraud_block_disposable_emails)}
+                onChange={(v) => handleChange('fraud_block_disposable_emails', v)}
+                label="Flag disposable email domains"
+                hint="Flag only — signups are never blocked."
+              />
+              <ToggleRow
+                checked={Boolean(settings.fraud_flag_self_referral)}
+                onChange={(v) => handleChange('fraud_flag_self_referral', v)}
+                label="Flag self-referrals"
+              />
+            </div>
+          </SettingCard>
         </div>
 
         {/* How revenue share is calculated, and the rates it deducts */}
         <NgrDeductions settings={settings} onChange={handleChange} />
 
-        {/* Network Overrides */}
-        <section className="rounded-xl border border-slate-800 bg-slate-900 p-5 sm:p-6">
-          <div className="mb-5 flex items-center gap-2">
-            <Percent className="text-emerald-500" size={20} />
-            <h3 className="text-lg font-semibold text-white">Network Overrides</h3>
-          </div>
-
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <Field
-              label="Default Override Rate (%)"
-              hint="Share of a sub-affiliate's rev-share and CPA earnings paid up to their parent. Taken from the sub's cut, never compounded up the chain."
-            >
-              <Input
-                type="number"
-                min="0"
-                max="100"
-                step="0.5"
-                value={settings.default_override_rate}
-                onChange={(e) => handleChange('default_override_rate', Number(e.target.value))}
-              />
-            </Field>
-
-            <Field
-              label="Maximum Network Depth"
-              hint="How many levels up the tree an override is paid."
-            >
-              <Input
-                type="number"
-                min="1"
-                max="10"
-                value={settings.max_override_depth}
-                onChange={(e) => handleChange('max_override_depth', Number(e.target.value))}
-              />
-            </Field>
-          </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Toggle
-              checked={Boolean(settings.deduct_bonus_from_ngr)}
-              onChange={(v) => handleChange('deduct_bonus_from_ngr', v)}
-              label="Deduct bonus costs (legacy GGR basis only)"
-            />
-          </div>
-        </section>
-
         {/* Partner portal extensions: features and tier ladder */}
         <PortalSettings settings={settings} onChange={handleChange} />
 
-        {/* Fraud Controls */}
-        <section className="rounded-xl border border-slate-800 border-l-4 border-l-amber-500 bg-slate-900 p-5 sm:p-6">
-          <div className="mb-5 flex items-center gap-2">
-            <ShieldAlert className="text-amber-500" size={20} />
-            <h3 className="text-lg font-semibold text-white">Fraud & Security Controls</h3>
-          </div>
-
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-            <Field
-              label="Max Referrals Per IP"
-              hint="Flags the affiliate if too many signups come from the same IP."
-            >
-              <Input
-                type="number"
-                value={settings.fraud_max_referrals_per_ip}
-                onChange={(e) => handleChange('fraud_max_referrals_per_ip', Number(e.target.value))}
-              />
-            </Field>
-
-            <div className="flex flex-col justify-center gap-4 rounded-lg border border-slate-800 bg-slate-950/50 p-4 lg:col-span-2">
-              <div>
-                <Toggle
-                  checked={Boolean(settings.fraud_block_disposable_emails)}
-                  onChange={(v) => handleChange('fraud_block_disposable_emails', v)}
-                  label="Flag disposable email domains"
-                />
-                <p className="mt-1 pl-[2.875rem] text-xs text-slate-500">
-                  Raises a flag on throwaway addresses. Signups are never blocked.
-                </p>
-              </div>
-
-              <div>
-                <Toggle
-                  checked={Boolean(settings.fraud_flag_self_referral)}
-                  onChange={(v) => handleChange('fraud_flag_self_referral', v)}
-                  label="Flag self-referrals"
-                />
-                <p className="mt-1 pl-[2.875rem] text-xs text-slate-500">
-                  Flags a referral whose contact details match the affiliate&apos;s own.
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <div className="sticky bottom-0 z-10 -mx-1 flex justify-end border-t border-slate-800/80 bg-slate-950/90 px-1 py-4 backdrop-blur">
-          <Button type="submit" variant="primary" size="lg" busy={busy}>
+        {/* Save bar */}
+        <div className="sticky bottom-2 z-10 flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-900/95 p-3 shadow-xl shadow-black/40 backdrop-blur sm:flex-row sm:items-center sm:justify-between sm:px-4">
+          <p className="flex items-center gap-2 text-sm">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${dirty ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+            <span className={dirty ? 'text-amber-200' : 'text-slate-400'}>{dirty ? 'Unsaved changes' : 'All changes saved'}</span>
+          </p>
+          <Button type="submit" variant="primary" icon={Save} busy={busy} className="w-full py-2.5 sm:w-auto">
             Update Settings
           </Button>
         </div>
-
       </form>
     </AdminShell>
   );

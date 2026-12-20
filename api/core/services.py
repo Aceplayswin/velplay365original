@@ -20,6 +20,7 @@ from django.utils import timezone
 from core import bonus_services
 from core.data_export import IST
 from core.auth_jwt import sign_token
+from core.login_protection import verify_password
 from core.models import (
     Banner,
     Bet,
@@ -354,25 +355,23 @@ def create_demo_session() -> dict:
     return {'demoId': demo_id, 'token': token, 'expiresAt': expires_at.isoformat()}
 
 
-def login_user(phone: str, password: str) -> dict:
+def login_user(phone: str, password: str, *, request=None) -> dict:
     user = User.objects.filter(phone=phone, role=User.Role.USER).first()
     if not user and not is_demo_db():
         # Not a live player. Demo accounts made in the console's Demo section
         # sign in through the same form, but live in the demo database. A live
         # account always wins: a phone registered on live never reaches here.
-        demo_login = _login_demo_account(phone, password)
+        demo_login = _login_demo_account(phone, password, request)
         if demo_login is not None:
             return demo_login
-    return _issue_player_login(user, password)
+    return _issue_player_login(user, phone, password, request)
 
 
-def _issue_player_login(user: User | None, password: str, *, demo: bool = False) -> dict:
-    if not user or not user.password_hash:
+def _issue_player_login(user: User | None, phone, password: str, request, *, demo: bool = False) -> dict:
+    if not verify_password('player', phone, user, password, request):
         raise ValueError('Invalid credentials')
     if user.account_status != User.AccountStatus.ACTIVE:
         raise ValueError('Account suspended')
-    if not _check_password(password, user.password_hash):
-        raise ValueError('Invalid credentials')
     session_id = uuid.uuid4().hex
     user.last_login_at = timezone.now()
     user.active_session_id = session_id
@@ -388,7 +387,7 @@ def _issue_player_login(user: User | None, password: str, *, demo: bool = False)
     return result
 
 
-def _login_demo_account(phone: str, password: str) -> dict | None:
+def _login_demo_account(phone: str, password: str, request) -> dict | None:
     """Sign in a console-made demo account, or ``None`` if there is none."""
     from core import demo_environment
 
@@ -402,10 +401,10 @@ def _login_demo_account(phone: str, password: str) -> dict | None:
         user = User.objects.filter(phone=phone, role=User.Role.USER).first()
         if user is None:
             return None
-        return _issue_player_login(user, password, demo=True)
+        return _issue_player_login(user, phone, password, request, demo=True)
 
 
-def login_admin(username: str, password: str) -> dict:
+def login_admin(username: str, password: str, *, request=None) -> dict:
     # Console accounts sign in with the email stored as their username.
     # Matching is case-insensitive so a capitalised address still works,
     # and the original short username (the seeded owner) keeps working too.
@@ -419,7 +418,7 @@ def login_admin(username: str, password: str) -> dict:
         if key
         else None
     )
-    if not admin or not admin.password_hash or not _check_password(password, admin.password_hash):
+    if not verify_password('admin', key, admin, password, request):
         raise ValueError('Invalid credentials')
     admin.last_login_at = timezone.now()
     return {
@@ -511,7 +510,7 @@ SOCIAL_LINKS_DEFAULTS = {
     'facebook': '',
     'instagram': '',
     'twitter': '',
-    # 'whatsapp': 'https://wa.link/velplay365',
+    # 'whatsapp': 'https://wa.link/mahakalworld',
     'whatsapp': '',
 
 }

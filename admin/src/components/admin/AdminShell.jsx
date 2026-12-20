@@ -45,6 +45,7 @@ import {
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
+  Check,
   Loader2,
   AlertTriangle,
   RefreshCw,
@@ -52,6 +53,7 @@ import {
   UploadCloud,
   History,
   FileSpreadsheet,
+  DatabaseBackup,
   HelpCircle,
   CreditCard,
   Network,
@@ -168,6 +170,8 @@ const NAV_GROUPS = [
     label: 'System',
     items: [
       { href: '/reports', label: 'Reports', icon: FileSpreadsheet, module: 'reports' },
+      { href: '/database', label: 'Database', icon: Database, module: 'database' },
+      { href: '/backups', label: 'Backups', icon: DatabaseBackup, module: 'backups' },
     ],
   },
 ];
@@ -202,7 +206,10 @@ const DEMO_NAV_GROUPS = [
   },
   {
     label: 'Demo Data',
-    items: [{ href: `${DEMO_BASE}/reports`, label: 'Reports', icon: FileSpreadsheet, module: 'demo' }],
+    items: [
+      { href: `${DEMO_BASE}/reports`, label: 'Reports', icon: FileSpreadsheet, module: 'demo' },
+      { href: `${DEMO_BASE}/database`, label: 'Database', icon: Database, module: 'demo' },
+    ],
   },
 ];
 
@@ -575,7 +582,7 @@ function AccountMenu({ roleLabel, showSettings, onLogout }) {
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-1.5 pr-2.5 transition hover:border-slate-600 hover:bg-slate-800"
+        className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1 pl-1 pr-1.5 transition sm:gap-2 sm:py-1.5 sm:pl-1.5 sm:pr-2.5 hover:border-slate-600 hover:bg-slate-800"
       >
         <span className="grid h-7 w-7 place-items-center rounded-md bg-indigo-600 text-xs font-bold text-white">
           {roleLabel.slice(0, 1).toUpperCase()}
@@ -730,10 +737,11 @@ export function AdminShell({ children, title, subtitle, actions }) {
             className="absolute inset-0 bg-black/70"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="absolute inset-y-0 left-0 flex w-60 flex-col border-r border-slate-800 bg-slate-900">
+          <aside className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r border-slate-800 bg-slate-900 shadow-2xl shadow-black/60">
             <button
               onClick={() => setMobileOpen(false)}
-              className="absolute right-3 top-4 grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+              aria-label="Close menu"
+              className="absolute right-3 top-4 z-10 grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -744,10 +752,11 @@ export function AdminShell({ children, title, subtitle, actions }) {
 
       <div className={`transition-[padding] duration-200 ${collapsed ? 'lg:pl-16' : 'lg:pl-60'}`}>
         {/* Top bar */}
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-slate-800 bg-slate-950/95 px-4 backdrop-blur sm:px-6">
+        <header className="sticky top-0 z-30 flex min-h-[3.5rem] flex-wrap items-center gap-x-2 gap-y-2 border-b border-slate-800 bg-slate-950/95 px-3 py-2 backdrop-blur sm:min-h-[4rem] sm:gap-x-3 sm:px-6">
           <button
             onClick={() => setMobileOpen(true)}
-            className="grid h-9 w-9 place-items-center rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 lg:hidden"
+            aria-label="Open menu"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 lg:hidden"
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -760,28 +769,37 @@ export function AdminShell({ children, title, subtitle, actions }) {
           >
             {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
           </button>
-          <div className="min-w-0">
-            <h1 className="truncate font-display text-lg font-bold text-white sm:text-xl">
+          <div className="min-w-[4.5rem] flex-1">
+            <h1 className="truncate font-display text-base font-bold text-white sm:text-xl">
               {title}
             </h1>
-            {subtitle && <p className="truncate text-xs text-slate-500">{subtitle}</p>}
+            {subtitle && <p className="hidden truncate text-xs text-slate-500 sm:block">{subtitle}</p>}
           </div>
-          <div className="ml-auto flex items-center gap-2.5">
-            {actions}
-            {canView(access, 'demo') && <EnvironmentSwitch demo={demo} />}
-            {notify && <NotificationBell />}
-            <AccountMenu
-              roleLabel={roleLabel}
-              showSettings={!demo && canView(access, ['access', 'demo'])}
-              onLogout={logout}
-            />
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+            {/* Page actions sit beside the bell on every screen size. Buttons are
+                tighter on phones; if a page has more than fit, they scroll in
+                place instead of pushing the bell and account menu off screen. */}
+            {actions && (
+              <div className="scrollbar-hide flex min-w-0 items-center gap-1.5 empty:hidden max-sm:overflow-x-auto sm:gap-2 max-sm:[&_button]:shrink-0 max-sm:[&_button]:whitespace-nowrap max-sm:[&_button]:px-2.5 max-sm:[&_button]:py-1.5 max-sm:[&_button]:text-xs">
+                {actions}
+              </div>
+            )}
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+              {canView(access, 'demo') && <EnvironmentSwitch demo={demo} />}
+              {notify && <NotificationBell />}
+              <AccountMenu
+                roleLabel={roleLabel}
+                showSettings={!demo && canView(access, ['access', 'demo'])}
+                onLogout={logout}
+              />
+            </div>
           </div>
         </header>
         {demo && <DemoBanner />}
 
         {/* Collapsing the rail is a request for room, so the content cap lifts too. */}
         <main
-          className={`mx-auto animate-fade-up p-4 sm:p-6 ${collapsed ? 'max-w-none' : 'max-w-[1600px]'}`}
+          className="w-full min-w-0 max-w-none animate-fade-up p-3 sm:p-5 lg:p-6"
         >
           {pageBlocked ? (
             <EmptyState
@@ -817,10 +835,10 @@ const ACCENTS = {
   amber: 'bg-amber-500/10 text-amber-400 ring-amber-500/20',
 };
 
-export function StatCard({ label, value, icon: Icon, accent = 'brand', hint, trend }) {
+export function StatCard({ label, value, icon: Icon, accent = 'brand', hint, trend, className = '' }) {
   const a = ACCENTS[accent] ?? ACCENTS.brand;
   return (
-    <div className="group rounded-lg border border-slate-800 bg-slate-900 px-3.5 py-3 transition hover:border-slate-700">
+    <div className={`group min-w-0 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2.5 transition hover:border-slate-700 sm:px-3.5 sm:py-3 ${className}`}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
@@ -934,7 +952,7 @@ export function Field({ label, children, hint, className = '', required = false 
 }
 
 const INPUT_CLS =
-  'w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
+  'w-full min-w-0 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-base text-white sm:px-3.5 sm:text-sm placeholder-slate-500 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
 
 export function Input({ className = '', ...props }) {
   return <input className={`${INPUT_CLS} ${className}`} {...props} />;
@@ -949,6 +967,81 @@ export function Select({ children, className = '', ...props }) {
     <select className={`${INPUT_CLS} ${className}`} {...props}>
       {children}
     </select>
+  );
+}
+
+/**
+ * One bordered control holding a From → To date pair, sized to match Input and
+ * Select so it lines up in filter bars. Grows to full width on phones.
+ */
+export function DateRangeInput({
+  label,
+  from,
+  to,
+  onFromChange,
+  onToChange,
+  min,
+  max,
+  // Optional per-end limits (e.g. From may not pass To).
+  fromMax,
+  toMin,
+  className = '',
+}) {
+  // Clicking anywhere on a date opens the browser's calendar, not only its
+  // small icon. showPicker is missing in older browsers and throws when the
+  // page is not focused, so it is optional.
+  const openPicker = (e) => {
+    try {
+      e.currentTarget.showPicker?.();
+    } catch {
+      /* fall back to the native icon */
+    }
+  };
+  const dateCls =
+    'min-w-0 flex-1 cursor-pointer bg-transparent p-0 text-base font-medium leading-5 text-white outline-none [color-scheme:dark] sm:text-sm';
+  const half =
+    'flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2.5 transition hover:bg-slate-900/60 sm:min-w-[10.5rem]';
+  const tag = 'shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-500';
+  return (
+    <div
+      role="group"
+      aria-label={label || 'Date range'}
+      className={`flex min-w-0 items-stretch overflow-hidden rounded-lg border border-slate-700 bg-slate-950 transition focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 ${className}`}
+    >
+      {label && (
+        <span className="hidden shrink-0 items-center gap-1.5 border-r border-slate-800 bg-slate-900/60 px-3 text-xs font-semibold text-slate-400 sm:flex">
+          <Calendar className="h-3.5 w-3.5 text-slate-500" />
+          {label}
+        </span>
+      )}
+      <label className={half}>
+        <span className={tag}>From</span>
+        <input
+          type="date"
+          aria-label={label ? `${label} from` : 'From date'}
+          value={from ?? ''}
+          min={min}
+          max={fromMax ?? max}
+          onChange={onFromChange}
+          onClick={openPicker}
+          className={dateCls}
+        />
+      </label>
+      <span aria-hidden className="w-px shrink-0 bg-slate-800" />
+      <label className={half}>
+        <span className={tag}>To</span>
+        <input
+          type="date"
+          aria-label={label ? `${label} to` : 'To date'}
+          value={to ?? ''}
+          min={toMin ?? min}
+          max={max}
+          onChange={onToChange}
+          onClick={openPicker}
+          className={dateCls}
+        />
+      </label>
+    </div>
   );
 }
 
@@ -1083,13 +1176,13 @@ export function Modal({
   const widths = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-6xl', '2xl': 'max-w-[96vw]' };
   const surface = panelClassName || 'border-slate-800 bg-slate-900 shadow-black/60';
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4">
       <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} />
       <div
-        className={`relative flex max-h-[90vh] w-full flex-col ${widths[size]} animate-fade-up rounded-xl border shadow-2xl ${surface}`}
+        className={`relative flex max-h-[92dvh] w-full flex-col sm:max-h-[90vh] ${widths[size]} animate-fade-up rounded-t-2xl border border-b-0 shadow-2xl sm:rounded-xl sm:border-b ${surface}`}
       >
         <div
-          className={`relative flex shrink-0 items-center gap-3 border-b px-5 py-4 ${headerClassName || 'border-slate-800'
+          className={`relative flex shrink-0 items-center gap-3 border-b px-4 py-3.5 sm:px-5 sm:py-4 ${headerClassName || 'border-slate-800'
             }`}
         >
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -1110,14 +1203,15 @@ export function Modal({
           )}
           <button
             onClick={onClose}
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+            aria-label="Close"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white sm:h-8 sm:w-8"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">{children}</div>
         {footer && (
-          <div className="flex shrink-0 justify-end gap-2 border-t border-slate-800 px-5 py-4">
+          <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-800 px-4 py-3 [padding-bottom:max(0.75rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-4">
             {footer}
           </div>
         )}
@@ -1168,7 +1262,7 @@ export function FilterDrawer({ open, onClose, title = 'Filters', subtitle, onCle
         className={`absolute inset-y-0 right-0 flex w-full max-w-sm flex-col border-l border-slate-800 bg-slate-900 shadow-2xl shadow-black/60 transition-transform duration-300 ease-out ${visible ? 'translate-x-0' : 'translate-x-full'
           }`}
       >
-        <div className="flex shrink-0 items-start gap-3 border-b border-slate-800 px-5 py-4">
+        <div className="flex shrink-0 items-start gap-3 border-b border-slate-800 px-4 py-4 sm:px-5">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-indigo-500/10 text-indigo-400 ring-1 ring-inset ring-indigo-500/20">
             <SlidersHorizontal className="h-5 w-5" />
           </span>
@@ -1183,8 +1277,8 @@ export function FilterDrawer({ open, onClose, title = 'Filters', subtitle, onCle
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">{children}</div>
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-800 px-5 py-4">
+        <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5 sm:px-5">{children}</div>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-800 px-4 py-4 [padding-bottom:max(1rem,env(safe-area-inset-bottom))] sm:px-5">
           <Button variant="secondary" onClick={onClear} disabled={!onClear}>
             Clear all
           </Button>
@@ -1203,9 +1297,12 @@ export function FilterDrawer({ open, onClose, title = 'Filters', subtitle, onCle
   );
 }
 
-export function EmptyState({ icon: Icon = Inbox, title = 'Nothing here yet', hint }) {
+export function EmptyState({ icon: Icon = Inbox, title = 'Nothing here yet', hint, plain = false }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-900/50 py-16 text-center">
+    <div
+      className={`flex flex-col items-center justify-center px-4 py-10 text-center sm:py-14 ${plain ? '' : 'rounded-xl border border-dashed border-slate-800 bg-slate-900/50'
+        }`}
+    >
       <span className="grid h-14 w-14 place-items-center rounded-xl bg-slate-800 text-slate-500">
         <Icon className="h-7 w-7" />
       </span>
@@ -1807,9 +1904,9 @@ export function TxReference({ reference, transaction, betId }) {
 
 /* -------------------------------- DataTable -------------------------------- */
 
-function TableSkeleton({ cols }) {
+function TableSkeleton({ cols, plain = false }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+    <div className={`overflow-hidden bg-slate-900 ${plain ? '' : 'rounded-xl border border-slate-800'}`}>
       <div className="divide-y divide-slate-800">
         {Array.from({ length: 6 }).map((_, r) => (
           <div key={r} className="flex gap-4 px-4 py-3.5">
@@ -1885,9 +1982,9 @@ export function Pagination({
     'grid h-8 w-8 place-items-center rounded-lg border border-slate-700 text-slate-300 transition hover:border-slate-600 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-700 disabled:hover:bg-transparent';
 
   return (
-    <div className="flex flex-col gap-3 px-1 pt-1 text-sm text-slate-400 sm:flex-row sm:items-center sm:justify-between">
+    <div className="flex flex-col gap-2 px-1 pt-1 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:text-sm">
       <span>{label}</span>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           className={arrowCls}
@@ -1929,7 +2026,7 @@ export function Pagination({
           <select
             value={perPage}
             onChange={(e) => onPerPage(Number(e.target.value))}
-            className="ml-1 rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-3 pr-7 text-sm font-medium text-slate-200 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            className="ml-auto rounded-lg border border-slate-700 bg-slate-900 py-1.5 pl-3 pr-7 text-sm font-medium sm:ml-1 text-slate-200 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           >
             {[...new Set([perPage, ...perPageOptions])]
               .sort((a, b) => a - b)
@@ -1942,6 +2039,91 @@ export function Pagination({
         )}
       </div>
     </div>
+  );
+}
+
+/* ---- Phone list-card pieces, shared so every list's cards look the same ---- */
+
+/** Label-left / value-right rows in a bordered box. `items`: [label, value][];
+ *  rows whose value is null/undefined are skipped. */
+export function CardDetails({ items }) {
+  const rows = items.filter(([, v]) => v !== null && v !== undefined);
+  if (!rows.length) return null;
+  return (
+    <dl className="mt-2.5 divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/50 px-3 text-xs">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex items-center justify-between gap-3 py-2">
+          <dt className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+          <dd className="min-w-0 truncate text-right text-slate-200 [&>div]:justify-end">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const CARD_ACTION_TONES = {
+  neutral: 'border-slate-700 text-slate-200 hover:border-slate-600 hover:bg-slate-800',
+  danger: 'border-rose-500/40 text-rose-300 hover:bg-rose-500/10',
+  success: 'border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10',
+};
+
+/** Bordered action button used along the bottom of a phone list card. */
+export function CardAction({ tone = 'neutral', icon: Icon, onClick, children, className = '' }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${CARD_ACTION_TONES[tone]} ${className}`}
+    >
+      {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+      <span className="truncate">{children}</span>
+    </button>
+  );
+}
+
+/**
+ * Phone card built from a table's own columns, for `mobileCard="auto"`.
+ * The first column is the heading and a `status` column sits beside it; every
+ * other labelled column becomes a label/value row (skipped when the row holds
+ * no value for it); an `actions` column goes full width at the bottom.
+ */
+function autoMobileCard(columns) {
+  const head = columns.find((c) => c.key !== 'actions' && c.key !== 'status' && c.label);
+  const status = columns.find((c) => c.key === 'status');
+  const actions = columns.find((c) => c.key === 'actions');
+  const rest = columns.filter((c) => c !== head && c !== status && c !== actions && c.label);
+  const show = (c, row, i) => (c.render ? c.render(row, i) : row[c.key] ?? '—');
+  const hasValue = (c, row) => {
+    if (c.render && !(c.key in row)) return true; // computed cell: always show
+    const v = row[c.key];
+    return v !== null && v !== undefined && String(v).trim() !== '';
+  };
+  return (row, i) => (
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 text-sm font-semibold text-white">{head ? show(head, row, i) : null}</div>
+        {status && <div className="shrink-0">{show(status, row, i)}</div>}
+      </div>
+      {rest.some((c) => hasValue(c, row)) && (
+        <dl className="mt-2.5 divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/50 px-3">
+          {rest.filter((c) => hasValue(c, row)).map((c) => (
+            <div key={c.key} className="flex items-start justify-between gap-3 py-2">
+              <dt className="shrink-0 pt-px text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                {typeof c.label === 'string' ? c.label : c.title}
+              </dt>
+              <dd className="min-w-0 break-words text-right text-xs text-slate-200 [&>*]:justify-end">
+                {show(c, row, i)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {actions && (
+        <div className="mt-3 empty:hidden [&>div]:flex [&>div]:flex-wrap [&>div]:justify-stretch [&>div]:gap-2 [&_button]:flex-1">
+          {show(actions, row, i)}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -1979,6 +2161,9 @@ export function DataTable({
   // Render the filters in a panel under the search bar instead of behind the
   // drawer button, so every filter is visible and combinable at a glance.
   inlineFilters = false,
+  // Extra controls (e.g. a date-range bar) shown in the search row, to the
+  // right of the search box.
+  toolbar,
   serialNumber = true,
   noun = 'record',
   paginate = true,
@@ -2000,7 +2185,27 @@ export function DataTable({
   // `pageRows` are the rows on screen, `allRows` every row that survived
   // search/filters across all pages. The first cell falls back to this label.
   footerLabel = 'Total',
+  // Keep the column headings in view while the rows scroll (the table body
+  // gets its own scroll area, capped to the viewport).
+  stickyHeader = false,
+  // Height of the scroll area when stickyHeader is on. Pages with other pinned
+  // content above the table (e.g. Bet History's summary) pass a shorter one.
+  scrollHeight = 'max-h-[calc(100dvh-13rem)]',
+  // Full-width totals bar under the table (all screen sizes):
+  // `summaryBar(pageRows, allRows)`. Use it instead of a column `footer`
+  // when a total needs more than one value.
+  summaryBar,
+  // Optional phone layout: `mobileCard(row, index)` renders each row as a card
+  // below the md breakpoint; the full table is shown from md up.
+  mobileCard,
+  // Rendered inside a parent card (ResultTable): no second border or rounding.
+  embedded = false,
 }) {
+  // `mobileCard="auto"` derives the phone card from the columns.
+  const cardFn = useMemo(
+    () => (mobileCard === 'auto' ? autoMobileCard(columns) : mobileCard),
+    [mobileCard, columns],
+  );
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -2320,9 +2525,15 @@ export function DataTable({
     <div className="rounded-xl border border-slate-800 bg-slate-900 p-2">
       {/* Inline filters can outgrow one row, so that row wraps and the search
           keeps a usable width instead of being squeezed to nothing. */}
-      <div className={`flex items-center gap-2 ${inlineFilters ? 'flex-wrap' : ''}`}>
+      <div
+        className={
+          inlineFilters
+            ? 'flex flex-col gap-2 xl:flex-row xl:items-center'
+            : 'flex flex-wrap items-center gap-2'
+        }
+      >
         {searchable && (
-          <div className={`relative flex-1 ${inlineFilters ? 'min-w-[16rem]' : ''}`}>
+          <div className={`relative min-w-0 flex-1 ${inlineFilters ? 'xl:min-w-[16rem]' : 'min-w-[10rem]'}`}>
             <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
               value={query}
@@ -2341,7 +2552,7 @@ export function DataTable({
               }}
               onBlur={commitQuery}
               placeholder={searchPlaceholder}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-9 text-sm text-white placeholder-slate-500 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 pl-10 pr-9 text-base text-white sm:text-sm placeholder-slate-500 transition focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             />
             {query && (
               <button
@@ -2363,11 +2574,21 @@ export function DataTable({
             )}
           </div>
         )}
+        {toolbar && (
+          <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+            {toolbar}
+          </div>
+        )}
         {inlineFilters && hasFilterUi && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center xl:flex-nowrap">
             {filterBody}
           </div>
         )}
+        {/* Apply + Clear as one joined control: indigo Apply (check icon) with a
+            square ✕ attached. ✕ is dimmed while no filter is applied and shows
+            a dot once one is. Full width on phones (Apply grows). */}
+        {inlineFilters && (onFilterApply || ((filterActiveResolved || onFilterApply) && clearAll)) && (
+        <div className="flex w-full shrink-0 items-stretch overflow-hidden rounded-lg border border-indigo-500/60 sm:w-auto">
         {inlineFilters && onFilterApply && (
           <button
             type="button"
@@ -2375,25 +2596,33 @@ export function DataTable({
               setPage(0);
               onFilterApply();
             }}
-            className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 sm:flex-none"
           >
-            <SlidersHorizontal className="h-4 w-4" /> Apply
+            <Check className="h-4 w-4" /> Apply
           </button>
         )}
         {inlineFilters && (filterActiveResolved || onFilterApply) && clearAll && (
           <button
             type="button"
             onClick={clearAll}
-            className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+            disabled={!filterActiveResolved}
+            aria-label="Clear filters"
+            title="Clear filters"
+            className={`relative inline-flex w-11 shrink-0 items-center justify-center bg-slate-950 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:text-slate-600 disabled:hover:bg-slate-950 ${onFilterApply ? 'border-l border-indigo-500/60' : ''}`}
           >
-            <X className="h-4 w-4" /> Clear filters
+            <X className="h-4 w-4" />
+            {filterActiveResolved && (
+              <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-indigo-400" aria-hidden />
+            )}
           </button>
+        )}
+        </div>
         )}
         {hasFilterUi && !inlineFilters && (
           <button
             type="button"
             onClick={() => setShowFilters(true)}
-            className={`relative inline-flex shrink-0 items-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold transition ${showFilters || filterActiveResolved
+            className={`relative inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-semibold transition ${toolbar ? 'max-sm:w-full' : ''} ${showFilters || filterActiveResolved
               ? 'border-indigo-500 bg-indigo-500/10 text-indigo-300'
               : 'border-slate-700 text-slate-200 hover:border-slate-600 hover:bg-slate-800'
               }`}
@@ -2414,10 +2643,10 @@ export function DataTable({
     return (
       <div className="space-y-3">
         {(searchable || hasFilterUi) &&
-          (searchingServer ? searchBar : (
+          (searchingServer || toolbar ? searchBar : (
             <div className="h-14 w-full animate-pulse rounded-xl bg-slate-800" />
           ))}
-        <TableSkeleton cols={displayColumns.length} />
+        <TableSkeleton cols={displayColumns.length} plain={embedded} />
       </div>
     );
   }
@@ -2434,6 +2663,7 @@ export function DataTable({
           </div>
         ) : (
           <EmptyState
+            plain={embedded}
             icon={emptyIcon}
             title={trimmedQuery ? `No matches for “${trimmedQuery}”` : emptyMessage}
             hint={
@@ -2447,10 +2677,32 @@ export function DataTable({
         )
       ) : (
         <>
-          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
-            <table className={`w-full border-collapse text-left ${compact ? 'text-[13px]' : 'text-sm'}`}>
+          {cardFn && (
+            <div className={embedded ? 'divide-y divide-slate-800 md:hidden' : 'space-y-2 md:hidden'}>
+              {pageRows.map((row, i) => (
+                <div
+                  key={row.id ?? i}
+                  onClick={
+                    onRowClick
+                      ? (e) => {
+                        if (e.target.closest('button, a, input, select, textarea, label')) return;
+                        onRowClick(row);
+                      }
+                      : undefined
+                  }
+                  className={`${embedded ? 'px-4 py-3' : 'rounded-xl border border-slate-800 bg-slate-900 p-3'} transition ${onRowClick ? 'cursor-pointer active:bg-slate-800/60' : ''}`}
+                >
+                  {cardFn(row, safePage * perPage + i)}
+                </div>
+              ))}
+            </div>
+          )}
+          <div
+            className={`overflow-x-auto overscroll-x-contain ${embedded ? '' : 'rounded-xl border border-slate-800'} bg-slate-900 ${cardFn ? 'hidden md:block' : ''} ${stickyHeader ? `${scrollHeight} overflow-y-auto` : ''}`}
+          >
+            <table className={`w-full border-collapse text-left ${compact ? 'text-[13px]' : 'text-[13px] sm:text-sm'}`}>
               <thead>
-                <tr className="border-b border-slate-800 bg-slate-950/40">
+                <tr className={`border-b border-slate-800 ${stickyHeader ? '' : 'bg-slate-950/40'}`}>
                   {displayColumns.map((col) => {
                     const sortable = isSortable(col);
                     const active = sort.key === col.key;
@@ -2458,13 +2710,18 @@ export function DataTable({
                       col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : '';
                     const headPad = compact
                       ? 'px-2 py-1.5 text-[10px] font-semibold uppercase tracking-normal leading-tight'
-                      : 'whitespace-nowrap px-4 py-3 text-xs font-semibold uppercase tracking-wider';
+                      : 'whitespace-nowrap px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider sm:px-4 sm:py-3 sm:text-xs';
+                    const stickCls = [
+                      stickyHeader ? 'sticky top-0 bg-slate-950 shadow-[inset_0_-1px_0_rgb(30_41_59)]' : '',
+                      col.sticky ? 'sticky left-0 bg-slate-950 shadow-[inset_-1px_0_0_rgb(30_41_59)]' : '',
+                      col.sticky && stickyHeader ? 'z-30' : stickyHeader || col.sticky ? 'z-20' : '',
+                    ].join(' ');
                     return (
                       <th
                         key={col.key}
                         title={col.title}
                         onClick={sortable ? () => toggleSort(col) : undefined}
-                        className={`${headPad} text-slate-500 ${alignCls} ${sortable ? 'cursor-pointer select-none transition hover:text-slate-300' : ''
+                        className={`${headPad} text-slate-500 ${alignCls} ${stickCls} ${sortable ? 'cursor-pointer select-none transition hover:text-slate-300' : ''
                           }`}
                       >
                         <span className={`inline-flex items-center ${compact ? 'gap-0.5' : 'gap-1.5'}`}>
@@ -2497,13 +2754,13 @@ export function DataTable({
                         }
                         : undefined
                     }
-                    className={`border-b border-slate-800/70 transition last:border-0 hover:bg-slate-800/40 ${onRowClick ? 'cursor-pointer' : ''
+                    className={`group border-b border-slate-800/70 transition last:border-0 hover:bg-slate-800/40 ${onRowClick ? 'cursor-pointer' : ''
                       }`}
                   >
                     {displayColumns.map((col) => (
                       <td
                         key={col.key}
-                        className={`${compact ? 'px-2 py-2' : 'px-4 py-3.5'} align-middle text-slate-200 ${col.align === 'right'
+                        className={`${compact ? 'px-2 py-2' : 'px-3 py-2.5 sm:px-4 sm:py-3.5'} ${col.sticky ? 'sticky left-0 z-10 bg-slate-900 shadow-[inset_-1px_0_0_rgb(30_41_59)] transition group-hover:bg-[#172033]' : ''} align-middle text-slate-200 ${col.align === 'right'
                           ? 'text-right'
                           : col.align === 'center'
                             ? 'text-center'
@@ -2524,7 +2781,7 @@ export function DataTable({
                     {displayColumns.map((col, ci) => (
                       <td
                         key={col.key}
-                        className={`whitespace-nowrap ${compact ? 'px-2 py-2' : 'px-4 py-3.5'} align-middle font-semibold text-slate-200 ${col.align === 'right'
+                        className={`whitespace-nowrap ${compact ? 'px-2 py-2' : 'px-3 py-2.5 sm:px-4 sm:py-3.5'} ${stickyHeader ? 'sticky bottom-0 bg-slate-950 shadow-[inset_0_1px_0_rgb(51_65_85)]' : ''} ${col.sticky ? `sticky left-0 ${stickyHeader ? 'z-30' : 'z-10'} bg-slate-950` : stickyHeader ? 'z-20' : ''} align-middle font-semibold text-slate-200 ${col.align === 'right'
                           ? 'text-right'
                           : col.align === 'center'
                             ? 'text-center'
@@ -2543,6 +2800,8 @@ export function DataTable({
               )}
             </table>
           </div>
+
+          {summaryBar ? summaryBar(pageRows, sorted) : null}
 
           {paginate && (
             <Pagination

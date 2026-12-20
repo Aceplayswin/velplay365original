@@ -22,11 +22,6 @@ from core import admin_services, file_log_store, wallet_adjustments
 from core.data_export import IST
 from core.models import ManualWalletAdjustment, Transaction, User, UserSetting, Wallet
 from core.services import hash_password, start_admin_session
-from core.test_affiliate_managers import setUpModule as _load_schema
-
-
-def setUpModule():
-    _load_schema()
 
 
 class Base(TestCase):

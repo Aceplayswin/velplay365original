@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from django.utils import timezone
 
 from core.admin_services import CASHIER_TABS, access_for_admin
-from core.models import Agent, Affiliate, Transaction
+from core.models import Agent, Affiliate, LoginAlert, Transaction
 from tenants.state import LIVE_DB_ALIAS
 
 # How far before the cursor each poll looks again for late-committed rows.
@@ -48,6 +48,7 @@ KIND_MODULES = {
     'withdrawal': 'withdrawals',
     'agent_application': 'agent_applications',
     'affiliate_application': 'affiliate_applications',
+    'login_alert': 'blocked_ip',
 }
 
 
@@ -90,6 +91,8 @@ def _affiliate_applications(since):
 
 
 SOURCES = {
+    'login_alert': lambda since: LoginAlert.objects.using(LIVE_DB_ALIAS)
+        .filter(created_at__gte=since).order_by('-created_at', '-id'),
     'deposit': lambda since: _player_requests(Transaction.TxType.DEPOSIT, since),
     'withdrawal': lambda since: _player_requests(Transaction.TxType.WITHDRAWAL, since),
     'agent_application': _agent_applications,
@@ -124,7 +127,7 @@ PENDING = {
 
 
 def pending_counts(kinds) -> dict:
-    return {kind: PENDING[kind]() for kind in kinds}
+    return {kind: PENDING[kind]() for kind in kinds if kind in PENDING}
 
 
 # --- Serialization ---------------------------------------------------------
@@ -181,6 +184,10 @@ def _affiliate_item(affiliate: Affiliate) -> dict:
 
 def _items(kind, since) -> list[dict]:
     rows = SOURCES[kind](since)
+    if kind == 'login_alert':
+        return [{'key': f'login_alert:{row.id}', 'kind': kind, 'id': row.id,
+                 'realm': row.realm, 'accountId': row.account_id, 'ip': row.ip_address,
+                 'at': _iso(row.created_at)} for row in rows[:ITEM_LIMIT]]
     if kind in ('deposit', 'withdrawal'):
         return [_cashier_item(kind, tx) for tx in rows.select_related('user')[:ITEM_LIMIT]]
     if kind == 'agent_application':

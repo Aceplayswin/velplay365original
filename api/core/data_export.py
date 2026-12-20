@@ -1,7 +1,6 @@
-"""Whole-database export.
+"""Per-table export.
 
-The Reports screen can download any single table, a pre-joined combination, or
-the entire database at once. Three concerns live here:
+The Reports screen can download any single table. Three concerns live here:
 
 * **Discovery** — the table catalogue is derived from Django's app registry, so
   a model added later shows up in the export list without touching this file.
@@ -12,15 +11,13 @@ the entire database at once. Three concerns live here:
 * **Redaction** — password hashes, API secrets and session tokens never leave
   the database, whatever the caller asks for.
 
-Formats: CSV (streamed), XLSX (one sheet per table) and a ZIP of CSVs for the
-full dump.
+Formats: CSV (streamed) and XLSX.
 """
 
 from __future__ import annotations
 
 import csv
 import io
-import zipfile
 from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -169,38 +166,16 @@ def build_table(key: str, limit: int | None = None) -> tuple[list[str], list[lis
     """
     model = _resolve_model(key)
     fields = _plain_fields(model)
+    layout = table_layout(fields)
 
-    # Which FKs can be followed, and what to show for each.
-    relations = []
-    for f in fields:
-        if isinstance(f, (ForeignKey, OneToOneField)):
-            related = f.related_model
-            label_field = next(
-                (name for name in LABEL_FIELDS
-                 if any(rf.name == name for rf in related._meta.concrete_fields)),
-                None,
-            )
-            if label_field:
-                relations.append((f, label_field))
-
-    # A model may already own a column with the name a resolved FK would take
-    # (GameRound stores its own game_name alongside a game FK). Suffix the
-    # derived column rather than emit two identically-named headers.
-    own_names = {f.attname for f in fields}
     header = []
-    derived = {}  # id(field) -> header name for its resolved label
-    for f in fields:
+    for f, _, derived_name in layout:
         header.append(f.attname)  # user_id, not user
-        for rel_field, label_field in relations:
-            if rel_field is f:
-                name = f'{f.name}_{label_field}'
-                if name in own_names or name in header:
-                    name = f'{name}_resolved'
-                derived[id(f)] = name
-                header.append(name)
+        if derived_name:
+            header.append(derived_name)
 
     qs = model.objects.all()
-    select = [f.name for f, _ in relations]
+    select = [f.name for f, label_field, _ in layout if label_field]
     if select:
         qs = qs.select_related(*select)
     order_field = 'id' if any(f.name == 'id' for f in fields) else fields[0].name
@@ -211,14 +186,47 @@ def build_table(key: str, limit: int | None = None) -> tuple[list[str], list[lis
     rows = []
     for obj in qs.iterator(chunk_size=2000):
         row = []
-        for f in fields:
+        for f, label_field, _ in layout:
             row.append(cell(getattr(obj, f.attname, None)))
-            for rel_field, label_field in relations:
-                if rel_field is f:
-                    related_obj = getattr(obj, f.name, None)
-                    row.append(cell(getattr(related_obj, label_field, None)) if related_obj else '')
+            if label_field:
+                related_obj = getattr(obj, f.name, None)
+                row.append(cell(getattr(related_obj, label_field, None)) if related_obj else '')
         rows.append(row)
     return header, rows
+
+
+def table_layout(fields) -> list[tuple]:
+    """``[(field, label_field, derived_name)]`` in column order.
+
+    A foreign key that can be followed carries the related row's readable
+    column (``label_field``) and the header name of that extra column
+    (``derived_name``); every other field has ``None`` for both. Shared by the
+    export and the Database page's editor, so both lay a table out alike.
+    """
+    # A model may already own a column with the name a resolved FK would take
+    # (GameRound stores its own game_name alongside a game FK). Suffix the
+    # derived column rather than emit two identically-named headers.
+    own_names = {f.attname for f in fields}
+    taken = set()
+    layout = []
+    for f in fields:
+        taken.add(f.attname)
+        label_field = None
+        if isinstance(f, (ForeignKey, OneToOneField)):
+            related = f.related_model
+            label_field = next(
+                (name for name in LABEL_FIELDS
+                 if any(rf.name == name for rf in related._meta.concrete_fields)),
+                None,
+            )
+        derived_name = None
+        if label_field:
+            derived_name = f'{f.name}_{label_field}'
+            if derived_name in own_names or derived_name in taken:
+                derived_name = f'{derived_name}_resolved'
+            taken.add(derived_name)
+        layout.append((f, label_field, derived_name))
+    return layout
 
 
 # --------------------------------------------------------------------------
@@ -288,320 +296,3 @@ def build_xlsx(sheets: list[tuple[str, list[str], list[list]]]) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
-
-
-def build_zip(tables: list[str], limit: int | None = None) -> bytes:
-    """A ZIP holding one CSV per table — the full-database download."""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for key in tables:
-            try:
-                header, rows = build_table(key, limit=limit)
-            except Exception as exc:  # one bad table must not void the dump
-                zf.writestr(f'{key}.error.txt', str(exc))
-                continue
-            out = io.StringIO()
-            writer = csv.writer(out)
-            writer.writerow(header)
-            writer.writerows(rows)
-            zf.writestr(f'{key}.csv', out.getvalue())
-    return buf.getvalue()
-
-
-SQL_BATCH = 500
-
-
-def _sql_literal(value) -> str:
-    """One raw column value as a SQL literal for the running database."""
-    if value is None:
-        return 'NULL'
-    if isinstance(value, bool):
-        return '1' if value else '0'
-    if isinstance(value, (int, float, Decimal)):
-        return str(value)
-    if isinstance(value, datetime):
-        if timezone.is_aware(value):
-            # Stored as IST (DATABASES TIME_ZONE), so dumped as IST — the
-            # literal must match what the column holds.
-            value = timezone.make_naive(value, IST)
-        value = value.strftime('%Y-%m-%d %H:%M:%S.%f')
-    elif isinstance(value, date):
-        value = value.isoformat()
-    elif isinstance(value, (bytes, bytearray, memoryview)):
-        return f"X'{bytes(value).hex()}'"
-    elif isinstance(value, (dict, list)):
-        import json as _json
-        value = _json.dumps(value, default=str, ensure_ascii=False)
-    text = str(value).replace('\\', '\\\\').replace("'", "''")
-    return f"'{text}'"
-
-
-def stream_sql(tables: list[str], limit: int | None = None):
-    """The tables as a SQL dump: CREATE TABLE plus batched INSERTs, streamed.
-
-    Unlike the CSV/Excel exports this keeps the raw columns (ids, not resolved
-    labels) so it loads back into a database. Redacted columns are left out of
-    both the table definition and the rows.
-    """
-    from django.db import connection
-
-    q = connection.ops.quote_name
-    yield f'-- Database export, generated on {generated_on()}\n'
-    yield '-- Secret columns (passwords, tokens, keys) are not included.\n\n'
-    yield 'SET FOREIGN_KEY_CHECKS = 0;\n\n' if connection.vendor == 'mysql' else ''
-    for key in tables:
-        try:
-            model = _resolve_model(key)
-            fields = _plain_fields(model)
-            table = q(model._meta.db_table)
-            columns = []
-            for f in fields:
-                db_type = f.db_type(connection)
-                if not db_type:
-                    continue
-                columns.append((f, f'{q(f.column)} {db_type}'
-                                f'{"" if f.null else " NOT NULL"}'
-                                f'{" PRIMARY KEY" if f.primary_key else ""}'))
-            fields = [f for f, _ in columns]
-            order_field = 'pk'
-            qs = model.objects.order_by(order_field).values_list(
-                *[f.attname for f in fields]
-            )
-            if limit:
-                qs = qs[:limit]
-            col_list = ', '.join(q(f.column) for f in fields)
-            yield f'-- {key}\nDROP TABLE IF EXISTS {table};\n'
-            yield f'CREATE TABLE {table} (\n  ' + ',\n  '.join(d for _, d in columns) + '\n);\n'
-            batch = []
-            for row in qs.iterator(chunk_size=2000):
-                batch.append('(' + ', '.join(_sql_literal(v) for v in row) + ')')
-                if len(batch) >= SQL_BATCH:
-                    yield f'INSERT INTO {table} ({col_list}) VALUES\n' + ',\n'.join(batch) + ';\n'
-                    batch = []
-            if batch:
-                yield f'INSERT INTO {table} ({col_list}) VALUES\n' + ',\n'.join(batch) + ';\n'
-            yield '\n'
-        except Exception as exc:  # one bad table must not void the dump
-            yield f'-- {key}: skipped ({exc})\n\n'
-    yield 'SET FOREIGN_KEY_CHECKS = 1;\n' if connection.vendor == 'mysql' else ''
-
-
-def all_table_keys() -> list[str]:
-    return [t['key'] for t in list_tables()]
-
-
-# --------------------------------------------------------------------------
-# Pre-joined combinations
-#
-# The per-table exports above answer "give me this table". These answer the
-# questions an operator actually asks, which always span tables: everything
-# about a player, the full money trail, the complete play history. Each combo
-# is a base queryset plus the related columns worth carrying alongside.
-# --------------------------------------------------------------------------
-
-def _combo_player_360(limit=None):
-    """One row per player: profile, wallet, lifetime money and play totals."""
-    from django.db.models import Count, Sum
-    from core.models import GameRound, Transaction, User, UserBonus, Wallet
-
-    header = [
-        'user_id', 'username', 'full_name', 'phone', 'country_code',
-        'account_status', 'signup_ip', 'signup_date', 'last_login_at',
-        'main_balance', 'bonus_balance', 'currency',
-        'deposits_count', 'deposits_total', 'withdrawals_count', 'withdrawals_total',
-        'rounds_played', 'total_staked', 'total_won', 'gross_profit',
-        'bonuses_issued', 'bonus_amount_total',
-    ]
-
-    wallets = {w.user_id: w for w in Wallet.objects.all()}
-
-    def agg(model, **filters):
-        return {
-            r['user_id']: r for r in model.objects.filter(**filters)
-            .values('user_id')
-            .annotate(n=Count('id'), total=Sum(filters.get('_sum_field', 'amount')))
-        }
-
-    deposits = {
-        r['user_id']: r for r in Transaction.objects
-        .filter(type=Transaction.TxType.DEPOSIT, status='completed')
-        .values('user_id').annotate(n=Count('id'), total=Sum('amount'))
-    }
-    withdrawals = {
-        r['user_id']: r for r in Transaction.objects
-        .filter(type=Transaction.TxType.WITHDRAWAL, status='completed')
-        .values('user_id').annotate(n=Count('id'), total=Sum('amount'))
-    }
-    plays = {
-        r['user_id']: r for r in GameRound.objects
-        .values('user_id')
-        .annotate(n=Count('id'), staked=Sum('bet_amount'), won=Sum('win_amount'))
-    }
-    bonuses = {
-        r['user_id']: r for r in UserBonus.objects
-        .values('user_id').annotate(n=Count('id'), total=Sum('amount'))
-    }
-
-    qs = User.objects.all().order_by('id')
-    if limit:
-        qs = qs[:limit]
-
-    rows = []
-    for u in qs.iterator(chunk_size=2000):
-        w = wallets.get(u.id)
-        d = deposits.get(u.id, {})
-        wd = withdrawals.get(u.id, {})
-        p = plays.get(u.id, {})
-        b = bonuses.get(u.id, {})
-        staked = p.get('staked') or 0
-        won = p.get('won') or 0
-        rows.append([
-            u.id, cell(u.username), cell(u.full_name), cell(u.phone),
-            cell(u.country_code), cell(u.account_status), cell(u.signup_ip),
-            cell(u.created_at), cell(u.last_login_at),
-            cell(w.main_balance if w else 0), cell(w.bonus_balance if w else 0),
-            cell(w.currency if w else ''),
-            d.get('n', 0), cell(d.get('total') or 0),
-            wd.get('n', 0), cell(wd.get('total') or 0),
-            p.get('n', 0), cell(staked), cell(won), cell(staked - won),
-            b.get('n', 0), cell(b.get('total') or 0),
-        ])
-    return header, rows
-
-
-def _combo_money_trail(limit=None):
-    """Every transaction with the player and wallet context around it."""
-    from core.models import Transaction, Wallet
-
-    header = [
-        'transaction_id', 'created_at', 'type', 'status', 'amount', 'currency',
-        'payment_method', 'reference_number', 'provider_payment_id', 'notes',
-        'user_id', 'username', 'full_name', 'phone', 'country_code',
-        'account_status', 'wallet_main_balance', 'wallet_bonus_balance',
-    ]
-    wallets = {w.user_id: w for w in Wallet.objects.all()}
-    qs = Transaction.objects.select_related('user').order_by('-created_at')
-    if limit:
-        qs = qs[:limit]
-    rows = []
-    for t in qs.iterator(chunk_size=2000):
-        u = t.user
-        w = wallets.get(t.user_id)
-        rows.append([
-            t.id, cell(t.created_at), cell(t.type), cell(t.status),
-            cell(t.amount), cell(t.currency), cell(t.payment_method),
-            cell(t.reference_number), cell(t.provider_payment_id), cell(t.notes),
-            t.user_id, cell(getattr(u, 'username', '')), cell(getattr(u, 'full_name', '')),
-            cell(getattr(u, 'phone', '')), cell(getattr(u, 'country_code', '')),
-            cell(getattr(u, 'account_status', '')),
-            cell(w.main_balance if w else 0), cell(w.bonus_balance if w else 0),
-        ])
-    return header, rows
-
-
-def _combo_play_history(limit=None):
-    """Every game round joined to its player, game, provider and session."""
-    from core.models import GameRound
-
-    header = [
-        'round_id', 'created_at', 'settled_at', 'settle_status',
-        'bet_amount', 'win_amount', 'net', 'currency',
-        'balance_before', 'balance_after', 'game_round', 'serial_number',
-        'user_id', 'username', 'phone', 'country_code',
-        'game_id', 'game_name', 'game_category', 'game_uid',
-        'provider_id', 'provider_name', 'session_id',
-    ]
-    qs = (
-        GameRound.objects
-        .select_related('user', 'game', 'game__provider')
-        .order_by('-created_at')
-    )
-    if limit:
-        qs = qs[:limit]
-    rows = []
-    for r in qs.iterator(chunk_size=2000):
-        u, g = r.user, r.game
-        prov = getattr(g, 'provider', None) if g else None
-        bet = r.bet_amount or 0
-        win = r.win_amount or 0
-        rows.append([
-            r.id, cell(r.created_at), cell(r.settled_at), cell(r.settle_status),
-            cell(bet), cell(win), cell(bet - win), cell(r.currency),
-            cell(r.balance_before), cell(r.balance_after),
-            cell(r.game_round), cell(r.serial_number),
-            r.user_id, cell(getattr(u, 'username', '')), cell(getattr(u, 'phone', '')),
-            cell(getattr(u, 'country_code', '')),
-            r.game_id, cell(r.game_name or getattr(g, 'name', '')),
-            cell(getattr(g, 'category', '')), cell(r.game_uid),
-            cell(getattr(prov, 'id', '')), cell(getattr(prov, 'name', '')),
-            cell(r.session_id),
-        ])
-    return header, rows
-
-
-def _combo_bonus_ledger(limit=None):
-    """Issued bonuses joined to the player and the bonus definition."""
-    from core.models import UserBonus
-
-    header = [
-        'user_bonus_id', 'created_at', 'status', 'amount', 'wagering_requirement',
-        'wagered_amount', 'expires_at',
-        'user_id', 'username', 'phone',
-        'bonus_id', 'bonus_name', 'bonus_type',
-    ]
-    qs = UserBonus.objects.select_related('user', 'bonus').order_by('-id')
-    if limit:
-        qs = qs[:limit]
-    rows = []
-    for b in qs.iterator(chunk_size=2000):
-        u, d = b.user, b.bonus
-        bonus_name = ((d.display_title or d.name) if d else (b.notes or '')) or b.source
-        rows.append([
-            b.id, cell(b.created_at), cell(b.status),
-            cell(b.amount),
-            cell(b.wagering_required),
-            cell(b.wagering_completed),
-            cell(b.expires_at),
-            b.user_id, cell(getattr(u, 'username', '')), cell(getattr(u, 'phone', '')),
-            cell(b.bonus_id), cell(bonus_name),
-            cell(d.bonus_type if d else ''),
-        ])
-    return header, rows
-
-
-COMBOS = {
-    'player-360': (
-        'Player 360',
-        'One row per player: profile, wallet, deposits, withdrawals, play totals and bonuses.',
-        _combo_player_360,
-    ),
-    'money-trail': (
-        'Money Trail',
-        'Every transaction joined to its player and current wallet balances.',
-        _combo_money_trail,
-    ),
-    'play-history': (
-        'Play History',
-        'Every game round joined to player, game, category and provider.',
-        _combo_play_history,
-    ),
-    'bonus-ledger': (
-        'Bonus Ledger',
-        'Issued bonuses joined to the player and the bonus definition.',
-        _combo_bonus_ledger,
-    ),
-}
-
-
-def list_combos() -> list[dict]:
-    return [
-        {'key': k, 'label': label, 'description': desc}
-        for k, (label, desc, _) in COMBOS.items()
-    ]
-
-
-def build_combo(key: str, limit: int | None = None):
-    entry = COMBOS.get(key)
-    if not entry:
-        raise ValueError(f'Unknown combination: {key}')
-    return entry[2](limit)

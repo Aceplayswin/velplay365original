@@ -18,35 +18,17 @@ into Django's empty test database.
 
 from datetime import timedelta
 
-from django.conf import settings
-from django.db import DatabaseError, connection
 from django.test import TestCase
 from django.utils import timezone
 
 from core.admin_notifications import OVERLAP, to_ms
 from core.auth_jwt import sign_token
 from core.backoffice_models import StaffGroup, StaffGroupPermission
-from core.models import Agent, Affiliate, Transaction, User
+from core.models import Agent, Affiliate, LoginAlert, Transaction, User
 from core.services import hash_password, login_admin
 
 FEED = '/api/v1/admin/notifications/feed'
 PASSWORD = 'correct-horse-1'
-ER_EMPTY_QUERY = 1065
-
-
-def setUpModule():
-    if connection.vendor != 'mysql':
-        return
-    schema = (settings.BASE_DIR / 'database' / 'init.sql').read_text(encoding='utf-8')
-    schema = schema.split('\nDELIMITER ', 1)[0]
-    with connection.cursor() as cursor:
-        for statement in schema.split(';\n'):
-            try:
-                cursor.execute(statement)
-            except DatabaseError as exc:
-                if exc.args[0] != ER_EMPTY_QUERY:
-                    raise
-    connection.close()
 
 
 class FeedTests(TestCase):
@@ -119,7 +101,7 @@ class FeedTests(TestCase):
         self.assertIsInstance(body['now'], int)
         self.assertEqual(
             body['kinds'],
-            ['deposit', 'withdrawal', 'agent_application', 'affiliate_application'],
+            ['deposit', 'withdrawal', 'agent_application', 'affiliate_application', 'login_alert'],
         )
 
     def test_first_call_marks_the_look_back_window_seen(self):
@@ -128,6 +110,15 @@ class FeedTests(TestCase):
         recent = self._tx()
         body = self._feed()
         self.assertIn(f'deposit:{recent.id}', body['seen'])
+
+    def test_security_alert_reaches_the_console(self):
+        cursor = self._feed()['now']
+        alert = LoginAlert.objects.create(realm='admin', account_id=self.admin.id,
+                                          ip_address='192.0.2.1')
+        items = self._feed(after=cursor)['items']
+        item = next(row for row in items if row['key'] == f'login_alert:{alert.id}')
+        self.assertEqual((item['realm'], item['accountId'], item['ip']),
+                         ('admin', self.admin.id, '192.0.2.1'))
 
     def test_a_poll_returns_requests_and_applications(self):
         cursor = self._feed()['now']
@@ -211,6 +202,7 @@ class FeedTests(TestCase):
         self.assertEqual(body['items'], [])
         self.assertEqual(body['summary'], {
             'deposit': 2, 'withdrawal': 1, 'agent_application': 0, 'affiliate_application': 1,
+            'login_alert': 0,
         })
 
     def test_summary_marks_the_look_back_window_seen(self):

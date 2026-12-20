@@ -3,9 +3,7 @@ nothing else.
 
     python manage.py test core.test_affiliate_managers
 
-Needs a MySQL user allowed to create the test database. The router never migrates,
-so Django's test database starts empty and the real ``database/init.sql`` is loaded
-into it. The tests therefore run on the production columns, enums and foreign keys.
+Runs on the isolated MySQL test database with the baseline and migrations applied.
 """
 
 import csv
@@ -15,9 +13,7 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
-from django.conf import settings
 from django.core import signing
-from django.db import DatabaseError, connection
 from django.test import TestCase
 from django.utils import timezone
 
@@ -33,26 +29,6 @@ from tenants.state import get_current_tenant_id
 PANEL = '/api/v1/affiliate-manager'
 CONSOLE = '/api/v1/admin/affiliate-managers'
 PASSWORD = 'correct-horse-1'
-ER_EMPTY_QUERY = 1065
-
-
-def setUpModule():
-    schema = (settings.BASE_DIR / 'database' / 'init.sql').read_text(encoding='utf-8')
-    # Stop before the stored procedures at the end of the dump. They need the mysql
-    # client's DELIMITER command, and nothing these tests reach calls them.
-    schema = schema.split('\nDELIMITER ', 1)[0]
-    with connection.cursor() as cursor:
-        # A mysqldump file: every statement ends in a semicolon at the end of a line.
-        for statement in schema.split(';\n'):
-            try:
-                cursor.execute(statement)
-            except DatabaseError as exc:
-                # MySQL reads MariaDB's `/*M! ... */` lines and a trailing comment
-                # as empty queries. Anything else is a real failure.
-                if exc.args[0] != ER_EMPTY_QUERY:
-                    raise
-    # The dump leaves session settings behind (autocommit, sql_mode, time zone).
-    connection.close()
 
 
 class Base(TestCase):
@@ -511,8 +487,9 @@ class ManagerListTotalsTests(Base):
         self._seed()
         res = self._call('get', '/api/v1/admin/affiliates', self.admin_token)
         self.assertEqual(res.status_code, 200, res.content)
-        self.assertEqual({r['code']: r['total_bonus'] for r in res.json()['records']},
-                         {'MINE': 450, 'SECOND': 0, 'OTHER': 1000})
+        bonuses = {r['code']: r['total_bonus'] for r in res.json()['records']}
+        for code, expected in {'MINE': 450, 'SECOND': 0, 'OTHER': 1000}.items():
+            self.assertEqual(bonuses[code], expected)
 
         res = self._call('get', f'/api/v1/admin/affiliates/{self.mine.id}', self.admin_token)
         self.assertEqual(res.status_code, 200, res.content)
@@ -929,7 +906,7 @@ class ConsoleTests(Base):
             res = self._call('put', f'{CONSOLE}/{self.manager.id}/affiliates', self.admin_token,
                              {'affiliateIds': ids})
             self.assertEqual(res.status_code, 400, ids)
-        self.assertEqual(AffiliateManagerAssignment.objects.count(), 0)
+        self.assertFalse(AffiliateManagerAssignment.objects.filter(manager=self.manager).exists())
 
     def test_malformed_assignment_lists_are_refused(self):
         for value in (None, 'x', self.mine.id, ['1'], [True], [1.5]):

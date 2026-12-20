@@ -15,19 +15,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-  AlertTriangle, Calculator, Download, FileSpreadsheet, Info, Loader2, Scale, Search, Users,
+  AlertTriangle, Calculator, CalendarRange, CheckCircle2, Download, FileSpreadsheet, Info, Loader2, Scale, Search, Users,
 } from 'lucide-react';
 import { adminApi, adminDownload, isDemoMode } from '@/services/adminApi';
 import { canDo } from '@/components/admin/access';
 import PlayerProfileModal from '@/components/admin/PlayerProfileModal';
+import { MiniGrid, Panel, PeriodSelect, SummaryStrip, TabEmpty } from '@/components/admin/DetailUI';
 import {
   AdminShell,
   Button,
-  Card,
   DataTable,
-  EmptyState,
+  DateRangeInput,
   ErrorState,
-  Input,
   Select,
   fmtDateOnly,
   inr,
@@ -191,79 +190,68 @@ export default function CommissionVerificationPage() {
     || report.range?.from !== applied?.from || report.range?.to !== applied?.to
   );
 
+  const selected = affiliates.find((a) => String(a.id) === String(draft.affiliateId));
+
   return (
     <AdminShell
       title="Commission Verification"
       subtitle="Recalculate an affiliate's commission from player activity and compare it with what was generated"
     >
       {demo ? (
-        <EmptyState
-          icon={Scale}
-          title="Affiliates are only in the live data"
-          hint="Switch to Live to verify affiliate commission."
-        />
+        <TabEmpty icon={Scale} title="Affiliates are only in the live data" hint="Switch to Live to verify affiliate commission." />
       ) : (
-        <div className="space-y-5">
-          <Card className="p-4">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                verify();
-              }}
-              className="flex flex-wrap items-end gap-3"
-            >
-              <label className="min-w-[16rem] flex-1">
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">Affiliate</span>
-                <Select value={draft.affiliateId} onChange={setField('affiliateId')} aria-label="Affiliate">
-                  <option value="">Choose an affiliate…</option>
-                  {affiliates.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                      {a.code ? ` (${a.code})` : ''}
-                      {a.status && a.status !== 'approved' ? ` · ${a.status}` : ''}
-                    </option>
-                  ))}
-                </Select>
-              </label>
-              <label>
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">From</span>
-                <Input type="date" value={draft.from} max={today} onChange={setField('from')} className="w-40" />
-              </label>
-              <label>
-                <span className="mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500">To</span>
-                <Input type="date" value={draft.to} max={today} onChange={setField('to')} className="w-40" />
-              </label>
-              <Button type="submit" icon={Search} busy={loading}>Verify</Button>
-            </form>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              {PRESETS.map((p) => (
-                <Button
-                  key={p.key}
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setDraft((d) => ({ ...d, ...p.range(today) }))}
-                >
-                  {p.label}
-                </Button>
-              ))}
-              <span className="ml-auto text-xs text-slate-500">Up to 366 days at a time.</span>
+        <div className="space-y-3 sm:space-y-4">
+          {/* One-row toolbar: affiliate · presets · range · Verify */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              verify();
+            }}
+            className="flex min-w-0 flex-col gap-2 rounded-xl border border-slate-800 bg-slate-900 p-2 xl:flex-row xl:items-center"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-700 text-xs font-bold uppercase text-white">
+                {selected ? initialsOf(selected.name) : <Users className="h-4 w-4" />}
+              </span>
+              <Select value={draft.affiliateId} onChange={setField('affiliateId')} aria-label="Affiliate" className="min-w-0 flex-1">
+                <option value="">Choose an affiliate…</option>
+                {affiliates.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                    {a.code ? ` (${a.code})` : ''}
+                    {a.status && a.status !== 'approved' ? ` · ${a.status}` : ''}
+                  </option>
+                ))}
+              </Select>
             </div>
-          </Card>
+            <PeriodSelect
+              options={PRESETS.map((p) => ({ label: p.label, ...p.range(today) }))}
+              from={draft.from}
+              to={draft.to}
+              onChange={(r) => setDraft((d) => ({ ...d, ...r }))}
+            />
+            <DateRangeInput
+              label="Range"
+              from={draft.from}
+              to={draft.to}
+              max={today}
+              fromMax={draft.to || today}
+              toMin={draft.from || undefined}
+              onFromChange={setField('from')}
+              onToChange={setField('to')}
+            />
+            <Button type="submit" icon={Search} busy={loading} className="h-[42px] w-full justify-center xl:w-auto">Verify</Button>
+          </form>
 
           {!applied ? (
-            <EmptyState
-              icon={Scale}
-              title="Choose an affiliate and a date range"
-              hint="The commission is worked out again from every player's deposits, withdrawals, bets and bonuses, and compared with the commission the engine generated."
-            />
+            <TabEmpty icon={Scale} title="Choose an affiliate and a date range" />
           ) : result.error ? (
             <ErrorState message={result.error} onRetry={result.reload} />
           ) : !report || stale ? (
-            <Card className="flex items-center gap-3 p-8 text-sm text-slate-400">
-              <Loader2 className="h-5 w-5 animate-spin text-indigo-400" />
-              Recalculating {span(applied.from, applied.to)} from player activity…
-            </Card>
+            <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 p-6 text-sm text-slate-400 sm:p-8">
+              <Loader2 className="h-5 w-5 shrink-0 animate-spin text-indigo-400" />
+              <span className="min-w-0">Recalculating {span(applied.from, applied.to)} from player activity…</span>
+            </div>
           ) : (
             <Report
               report={report}
@@ -280,38 +268,80 @@ export default function CommissionVerificationPage() {
   );
 }
 
+const initialsOf = (name = '') => String(name || '').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('') || '?';
+
+// Panel header stacks (title over chips) on phones so the chips never squeeze the title.
+const STACK_HEAD = '[&>div:first-child]:flex-col [&>div:first-child]:items-stretch sm:[&>div:first-child]:flex-row sm:[&>div:first-child]:items-center';
+
+/** Small status chips with counts (Periods / Players filters). */
+function Chips({ items, value, onChange }) {
+  return (
+    <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:justify-end">
+      {items.map((f) => (
+        <button
+          key={f.key}
+          type="button"
+          onClick={() => onChange(f.key)}
+          className={`inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold ring-1 ring-inset transition ${
+            value === f.key
+              ? 'bg-indigo-600 text-white ring-indigo-500'
+              : 'bg-slate-950 text-slate-400 ring-slate-700 hover:text-slate-200'
+          }`}
+        >
+          {f.label}
+          <span className={`tabular-nums ${value === f.key ? 'text-indigo-200' : 'text-slate-500'}`}>{num(f.count)}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Report({ report, loading, canExport, exporting, onExport, onWholePeriods }) {
   const { affiliate: a, totals: t, commission: c, range } = report;
   const legacy = a.basis !== 'ngr';
 
   return (
-    <div className={`space-y-5 transition-opacity ${loading ? 'opacity-60' : ''}`}>
+    <div className={`space-y-3 transition-opacity sm:space-y-4 ${loading ? 'opacity-60' : ''}`}>
       {/* Who and what */}
-      <Card className="flex flex-wrap items-center gap-x-6 gap-y-3 p-4">
-        <div className="min-w-0">
-          <Link href={`/affiliates/${a.id}`} className="font-display text-lg font-bold text-white hover:text-indigo-300">
-            {a.name}
-          </Link>
-          <p className="font-mono text-xs text-slate-500">{a.code} · ID {a.id}</p>
-        </div>
-        <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
-          <div><dt className="text-xs text-slate-500">Range</dt><dd className="text-slate-200">{span(range.from, range.to)} ({num(range.days)} days)</dd></div>
-          <div><dt className="text-xs text-slate-500">Deal</dt><dd className="text-slate-200">{a.commission_type_label}</dd></div>
-          <div><dt className="text-xs text-slate-500">Commission %</dt><dd className="font-semibold text-white">{num(a.rate)}%</dd></div>
-          <div><dt className="text-xs text-slate-500">Commission period</dt><dd className="text-slate-200">{a.cycle_label}</dd></div>
-          <div><dt className="text-xs text-slate-500">Basis</dt><dd className="text-slate-200">{a.basis_label}</dd></div>
-        </dl>
-        {canExport && (
-          <div className="ml-auto flex flex-wrap gap-2">
-            <Button icon={FileSpreadsheet} variant="secondary" busy={exporting === 'xlsx'} onClick={() => onExport('xlsx')}>
-              Export XLSX
-            </Button>
-            <Button icon={Download} variant="ghost" busy={exporting === 'csv'} onClick={() => onExport('csv')}>
-              Players CSV
-            </Button>
+      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+        <div className="flex flex-col gap-3 bg-gradient-to-r from-indigo-600/15 via-violet-600/5 to-transparent p-4 sm:flex-row sm:items-center sm:p-5">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-700 text-sm font-bold uppercase text-white shadow-lg shadow-indigo-900/40">
+              {initialsOf(a.name)}
+            </span>
+            <div className="min-w-0">
+              <Link href={`/affiliates/${a.id}`} className="block truncate font-display text-lg font-bold text-white hover:text-indigo-300">
+                {a.name}
+              </Link>
+              <p className="truncate font-mono text-xs text-slate-500">{a.code} · ID {a.id}</p>
+            </div>
           </div>
-        )}
-      </Card>
+          {canExport && (
+            <div className="grid grid-cols-2 gap-2 sm:flex">
+              <Button icon={FileSpreadsheet} variant="secondary" busy={exporting === 'xlsx'} onClick={() => onExport('xlsx')}>
+                Export XLSX
+              </Button>
+              <Button icon={Download} variant="secondary" busy={exporting === 'csv'} onClick={() => onExport('csv')}>
+                Players CSV
+              </Button>
+            </div>
+          )}
+        </div>
+        <dl className="grid grid-cols-2 gap-px border-t border-slate-800 bg-slate-800 sm:grid-cols-3 xl:grid-cols-5">
+          {[
+            ['Range', `${span(range.from, range.to)} · ${num(range.days)}d`],
+            ['Deal', a.commission_type_label],
+            ['Commission %', `${num(a.rate)}%`],
+            ['Commission period', a.cycle_label],
+            ['Basis', a.basis_label],
+          ].map(([label, value]) => (
+            <div key={label} className="min-w-0 bg-slate-900 px-4 py-2.5 last:col-span-2 sm:last:col-span-1">
+              <dt className="truncate text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</dt>
+              <dd className="mt-0.5 break-words text-sm font-medium text-slate-200">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
 
       {!a.engine_active && (
         <Notice tone="amber">
@@ -328,99 +358,89 @@ function Report({ report, loading, canExport, exporting, onExport, onWholePeriod
       {c.partial_periods > 0 && report.whole_periods && (
         <Notice tone="amber">
           {c.partial_periods === 1 ? 'One commission period is' : `${c.partial_periods} commission periods are`} only
-          partly inside this range. {c.partial_periods === 1 ? 'Its' : 'Their'} generated commission covers the whole
-          period, so {c.partial_periods === 1 ? 'it is' : 'they are'} left out of the comparison.{' '}
+          partly inside this range and left out of the comparison.{' '}
           <button type="button" onClick={onWholePeriods} className="font-semibold text-amber-200 underline underline-offset-2 hover:text-white">
             Use whole periods ({span(report.whole_periods.from, report.whole_periods.to)})
           </button>
         </Notice>
       )}
 
-      {/* The comparison */}
       <Comparison c={c} />
 
-      {/* NGR working and where the generated money stands */}
-      <div className="grid items-start gap-5 lg:grid-cols-2">
-        <Card className="p-5">
-          <h3 className="mb-1 flex items-center gap-2 font-semibold text-white">
-            <Calculator className="h-4 w-4 text-indigo-400" /> NGR calculation, all players
-          </h3>
-          <p className="mb-3 font-mono text-xs text-indigo-300">{report.formula}</p>
-          <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1.5 text-sm">
-            <Row label="Total stakes" value={t.stakes} />
-            <Row label="− Total winnings" value={t.wins} />
-            <Row label="= GGR" value={t.ggr} strong rule />
-            <Row label="− Bonuses" value={t.bonus} />
-            <Row label="− Provider fees" value={t.provider_fee} />
-            <Row
+      {/* NGR working and where the generated money stands: equal-height pair */}
+      <div className="grid gap-3 sm:gap-4 lg:grid-cols-2">
+        <Panel title="NGR calculation, all players" icon={Calculator}>
+          <p className="mb-3 break-words rounded-lg bg-indigo-500/10 px-3 py-2 font-mono text-[11px] text-indigo-300 ring-1 ring-inset ring-indigo-500/20">
+            {report.formula}
+          </p>
+          <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5 text-sm">
+            <CalcRow label="Total stakes" value={t.stakes} />
+            <CalcRow label="− Total winnings" value={t.wins} />
+            <CalcRow label="= GGR" value={t.ggr} strong rule />
+            <CalcRow label="− Bonuses" value={t.bonus} />
+            <CalcRow label="− Provider fees" value={t.provider_fee} />
+            <CalcRow
               label="− Payment costs"
               value={t.payment_cost}
-              hint={`${num(report.fee_rates.deposit)}% of ${money(t.deposits)} deposits, ${num(report.fee_rates.withdrawal)}% of ${money(t.withdrawals)} withdrawals`}
+              hint={`${num(report.fee_rates.deposit)}% of ${money(t.deposits)} deposits · ${num(report.fee_rates.withdrawal)}% of ${money(t.withdrawals)} withdrawals`}
             />
-            <Row label="= NGR" value={t.ngr} strong rule />
-            {legacy && <Row label={`Commission base (${a.basis_label})`} value={t.base} strong />}
+            <CalcRow label="= NGR" value={t.ngr} strong rule />
+            {legacy && <CalcRow label={`Commission base (${a.basis_label})`} value={t.base} strong />}
             <dt className="text-slate-400">× Commission %</dt>
             <dd className="text-right tabular-nums text-slate-200">{num(a.rate)}%</dd>
-            <Row label="= Calculated commission, period by period" value={c.calculated} strong rule tone="text-emerald-400" />
+            <CalcRow label="= Calculated commission" value={c.calculated} strong rule tone="text-emerald-400" />
           </dl>
-          {!isZero(t.single_period_commission - c.calculated) && (
-            <p className="mt-3 text-xs text-slate-500">
-              The whole range as one period would give {money(t.single_period_commission)}. Each commission
-              period is netted on its own, and a period at or below zero pays nothing.
-            </p>
-          )}
-          <p className="mt-2 text-xs text-slate-500">
-            {num(t.players)} players counted, {num(t.active_players)} with activity.
-            {t.not_counted > 0 && ` ${num(t.not_counted)} not counted (blocked or not qualified) and left out of these totals.`}
-            {' '}Provider fees are charged per provider, only when its GGR in a period is positive.
-          </p>
-        </Card>
+          <div className="mt-auto flex flex-wrap gap-1.5 pt-4 text-[11px]">
+            <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-300">{num(t.players)} players counted</span>
+            <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-300">{num(t.active_players)} with activity</span>
+            {t.not_counted > 0 && (
+              <span className="rounded-full bg-amber-500/10 px-2.5 py-1 text-amber-300">{num(t.not_counted)} not counted</span>
+            )}
+            {!isZero(t.single_period_commission - c.calculated) && (
+              <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-400">As one period: {money(t.single_period_commission)}</span>
+            )}
+          </div>
+        </Panel>
 
-        <Card className="p-5">
-          <h3 className="mb-3 font-semibold text-white">Generated commission (compared periods)</h3>
-          <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1.5 text-sm">
-            <Row label="Pending" value={c.pending} />
-            <Row label="Approved" value={c.approved} />
-            <Row label="Paid" value={c.paid} />
-            {!isZero(c.rejected) && <Row label="Rejected" value={c.rejected} />}
-            {!isZero(c.clawed_back) && <Row label="Clawed back" value={c.clawed_back} />}
-            {(a.has_parent || !isZero(c.sponsor_cuts)) && <Row label="Sponsor cuts (to the parent affiliate)" value={c.sponsor_cuts} />}
-            <Row label="= Generated" value={c.generated_compared} strong rule />
+        <Panel title="Generated commission (compared periods)" icon={Scale}>
+          <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1.5 text-sm">
+            <CalcRow label="Pending" value={c.pending} />
+            <CalcRow label="Approved" value={c.approved} />
+            <CalcRow label="Paid" value={c.paid} />
+            {!isZero(c.rejected) && <CalcRow label="Rejected" value={c.rejected} />}
+            {!isZero(c.clawed_back) && <CalcRow label="Clawed back" value={c.clawed_back} />}
+            {(a.has_parent || !isZero(c.sponsor_cuts)) && <CalcRow label="Sponsor cuts (to the parent)" value={c.sponsor_cuts} />}
+            <CalcRow label="= Generated" value={c.generated_compared} strong rule />
           </dl>
-          <p className="mt-2 text-xs text-slate-500">
-            Rejected and clawed-back commission still counts as generated: the engine never posts it again.
-          </p>
 
           {report.other_entries.length > 0 && (
             <div className="mt-5">
-              <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
+              <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                 Other commission in the range (not recalculated)
               </p>
-              <table className="w-full text-sm">
-                <thead className="text-left text-xs text-slate-500">
-                  <tr>
-                    <th className="py-1 font-medium">Type</th>
-                    <th className="py-1 text-right font-medium">Generated</th>
-                    <th className="py-1 text-right font-medium">Pending</th>
-                    <th className="py-1 text-right font-medium">Approved</th>
-                    <th className="py-1 text-right font-medium">Paid</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {report.other_entries.map((o) => (
-                    <tr key={o.entry_type}>
-                      <td className="py-1.5 text-slate-300">{o.label} <span className="text-xs text-slate-500">({num(o.entries)})</span></td>
-                      <td className="py-1.5 text-right"><Amount value={o.generated} strong /></td>
-                      <td className="py-1.5 text-right"><Amount value={o.pending} /></td>
-                      <td className="py-1.5 text-right"><Amount value={o.approved} /></td>
-                      <td className="py-1.5 text-right"><Amount value={o.paid} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <div className="space-y-2">
+                {report.other_entries.map((o) => (
+                  <div key={o.entry_type} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="min-w-0 truncate text-sm text-slate-200">
+                        {o.label} <span className="text-xs text-slate-500">({num(o.entries)})</span>
+                      </p>
+                      <Amount value={o.generated} strong />
+                    </div>
+                    <MiniGrid
+                      cols="grid-cols-3"
+                      items={[
+                        ['Pending', money(o.pending)],
+                        ['Approved', money(o.approved)],
+                        ['Paid', money(o.paid)],
+                      ]}
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
           )}
-        </Card>
+        </Panel>
       </div>
 
       <Periods periods={report.periods} cycleLabel={a.cycle_label} />
@@ -438,19 +458,19 @@ function Notice({ tone = 'slate', children }) {
   return (
     <div className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${cls}`}>
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${tone === 'amber' ? 'text-amber-400' : 'text-slate-400'}`} />
-      <p>{children}</p>
+      <p className="min-w-0 break-words">{children}</p>
     </div>
   );
 }
 
-function Row({ label, value, strong, rule, hint, tone }) {
+function CalcRow({ label, value, strong, rule, hint, tone }) {
   const negative = Number(value || 0) < 0;
   const border = rule ? 'border-t border-slate-800 pt-1.5' : '';
   return (
     <>
-      <dt className={`${border} ${strong ? 'font-semibold text-white' : 'text-slate-400'}`}>
+      <dt className={`min-w-0 ${border} ${strong ? 'font-semibold text-white' : 'text-slate-400'}`}>
         {label}
-        {hint && <span className="block text-xs font-normal text-slate-500">{hint}</span>}
+        {hint && <span className="block break-words text-[11px] font-normal text-slate-500">{hint}</span>}
       </dt>
       <dd className={`${border} text-right tabular-nums ${strong ? 'font-semibold' : ''} ${
         tone || (negative ? 'text-rose-400' : strong ? 'text-white' : 'text-slate-200')
@@ -465,35 +485,33 @@ function Row({ label, value, strong, rule, hint, tone }) {
 function Comparison({ c }) {
   const difference = Number(c.difference || 0);
   const settled = isZero(difference);
-  const tiles = [
-    { label: 'Calculated', value: c.calculated_compared, note: 'Recalculated from player activity', tone: 'text-white' },
-    { label: 'Generated', value: c.generated_compared, note: 'In the commission ledger', tone: 'text-white' },
-    {
-      label: 'Difference',
-      value: difference,
-      note: settled ? 'Generated matches calculated' : difference > 0 ? 'More generated than calculated' : 'Less generated than calculated',
-      tone: settled ? 'text-emerald-400' : 'text-rose-400',
-    },
-    { label: 'Pending', value: c.pending, note: 'Awaiting approval', tone: 'text-amber-300' },
-    { label: 'Approved', value: c.approved, note: 'Not yet paid', tone: 'text-sky-300' },
-    { label: 'Paid', value: c.paid, note: 'Paid out', tone: 'text-emerald-300' },
+  const cells = [
+    { label: 'Calculated', value: money(c.calculated_compared) },
+    { label: 'Generated', value: money(c.generated_compared) },
+    { label: 'Difference', value: money(difference), tone: settled ? 'text-emerald-400' : 'text-rose-400' },
+    { label: 'Pending', value: money(c.pending), tone: 'text-amber-300' },
+    { label: 'Approved', value: money(c.approved), tone: 'text-sky-300' },
+    { label: 'Paid', value: money(c.paid), tone: 'text-emerald-300' },
   ];
+  const Icon = settled ? CheckCircle2 : AlertTriangle;
   return (
-    <div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {tiles.map((tile) => (
-          <Card key={tile.label} className="p-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">{tile.label}</p>
-            <p className={`mt-1 font-display text-xl font-bold tabular-nums ${tile.tone}`}>{money(tile.value)}</p>
-            <p className="mt-0.5 text-xs text-slate-500">{tile.note}</p>
-          </Card>
-        ))}
+    <div className="space-y-2">
+      <div className={`flex flex-col gap-2 rounded-xl border px-4 py-3 sm:flex-row sm:items-center ${
+        settled ? 'border-emerald-500/30 bg-emerald-500/[0.06]' : 'border-rose-500/30 bg-rose-500/[0.06]'
+      }`}
+      >
+        <p className={`flex min-w-0 flex-1 items-center gap-2 font-semibold ${settled ? 'text-emerald-300' : 'text-rose-300'}`}>
+          <Icon className="h-4 w-4 shrink-0" />
+          {settled ? 'Generated matches calculated' : difference > 0 ? 'More generated than calculated' : 'Less generated than calculated'}
+        </p>
+        <div className="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+          <span className="rounded-full bg-slate-800 px-2.5 py-1 text-slate-300">{num(c.compared_periods)} / {num(c.periods)} periods compared</span>
+          <span className="rounded-full bg-emerald-500/10 px-2.5 py-1 text-emerald-300">{num(c.matched_periods)} match</span>
+          {c.mismatched_periods > 0 && <span className="rounded-full bg-rose-500/10 px-2.5 py-1 text-rose-300">{num(c.mismatched_periods)} differ</span>}
+          {c.open_periods > 0 && <span className="rounded-full bg-sky-500/10 px-2.5 py-1 text-sky-300">{num(c.open_periods)} running</span>}
+        </div>
       </div>
-      <p className="mt-2 text-xs text-slate-500">
-        {num(c.compared_periods)} of {num(c.periods)} periods compared: {num(c.matched_periods)} match
-        {c.mismatched_periods > 0 && <span className="text-rose-300">, {num(c.mismatched_periods)} differ</span>}
-        {c.open_periods > 0 && `, ${num(c.open_periods)} still running`}.
-      </p>
+      <SummaryStrip cells={cells} cols="sm:grid-cols-3 xl:grid-cols-6" />
     </div>
   );
 }
@@ -505,26 +523,58 @@ function Periods({ periods, cycleLabel }) {
   // Partial periods compare a slice with a whole period's ledger, so the
   // footer adds up the compared ones only.
   const foot = (fn) => (_, all) => money(all.filter((p) => !p.partial).reduce((t, p) => t + fn(p), 0));
-  return (
-    <Card className="p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="font-semibold text-white">Commission periods</h3>
-          <p className="text-xs text-slate-500">{cycleLabel}. Each period is calculated on its own and compared with its ledger entries.</p>
+
+  const mobileCard = (p) => (
+    <div className="min-w-0">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-semibold text-white">{span(p.period_start, p.period_end)}</p>
+          {p.partial && <p className="text-xs text-slate-500">In range: {span(p.from, p.to)}</p>}
         </div>
-        {issues.length > 0 && (
-          <Button size="sm" variant={onlyIssues ? 'primary' : 'secondary'} onClick={() => setOnlyIssues((v) => !v)}>
-            {onlyIssues ? 'Show all periods' : `Show only the ${issues.length} with a difference`}
-          </Button>
-        )}
+        <StatusChip status={p.status} />
       </div>
+      <MiniGrid
+        items={[
+          ['NGR', money(p.ngr)],
+          ['Calculated', money(p.calculated)],
+          ['Generated', money(p.generated)],
+          ['Difference', p.partial ? '—' : money(p.difference)],
+          ['GGR', money(p.ggr)],
+          ['Active players', num(p.players)],
+        ]}
+      />
+      <p className="mt-2 break-words text-[11px] text-slate-500">
+        Pending {money(p.pending)} · Approved {money(p.approved)} · Paid {money(p.paid)}
+      </p>
+      {p.notes.length > 0 && <p className="mt-1 break-words text-[11px] text-slate-400">{p.notes.join(' ')}</p>}
+    </div>
+  );
+
+  return (
+    <Panel
+      title={`Commission periods · ${cycleLabel}`}
+      icon={CalendarRange}
+      className={STACK_HEAD}
+      action={issues.length > 0 && (
+        <Chips
+          value={onlyIssues ? 'issues' : 'all'}
+          onChange={(k) => setOnlyIssues(k === 'issues')}
+          items={[
+            { key: 'all', label: 'All', count: periods.length },
+            { key: 'issues', label: 'Difference', count: issues.length },
+          ]}
+        />
+      )}
+    >
       <DataTable
         compact
+        embedded
         serialNumber={false}
         noun="period"
         pageSize={15}
         footerLabel="Compared periods"
         emptyMessage="No periods with a difference"
+        mobileCard={mobileCard}
         columns={[
           { key: 'period_start', label: 'Period', render: (p) => (
             <div className="whitespace-nowrap">
@@ -553,15 +603,15 @@ function Periods({ periods, cycleLabel }) {
         ]}
         rows={rows}
       />
-    </Card>
+    </Panel>
   );
 }
 
 const PLAYER_FILTERS = [
-  { key: 'all', label: 'All' },
-  { key: 'active', label: 'With activity' },
-  { key: 'counted', label: 'Counted' },
-  { key: 'not_counted', label: 'Not counted' },
+  { key: 'all', label: 'All', keep: () => true },
+  { key: 'active', label: 'With activity', keep: (p) => p.active },
+  { key: 'counted', label: 'Counted', keep: (p) => p.counted },
+  { key: 'not_counted', label: 'Not counted', keep: (p) => !p.counted },
 ];
 
 function Players({ players, legacy, basisLabel }) {
@@ -582,40 +632,84 @@ function Players({ players, legacy, basisLabel }) {
     }
   };
   const rows = useMemo(() => {
-    const keep = {
-      all: () => true,
-      active: (p) => p.active,
-      counted: (p) => p.counted,
-      not_counted: (p) => !p.counted,
-    }[filter];
+    const keep = PLAYER_FILTERS.find((f) => f.key === filter).keep;
     return players.filter(keep).map((p) => ({ ...p, id: p.user_id }));
   }, [players, filter]);
 
   // Totals add up the counted players on screen; the others earn nothing.
   const total = (key) => (_, all) => money(sum(all.filter((p) => p.counted), key));
+  const counted = rows.filter((p) => p.counted);
 
-  return (
-    <Card className="p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="flex items-center gap-2 font-semibold text-white">
-            <Users className="h-4 w-4 text-indigo-400" /> Players ({num(players.length)})
-          </h3>
-          <p className="text-xs text-slate-500">
-            Every player assigned to the affiliate during the range, counted only for the time they were assigned.
-            Totals add up the counted players.
-          </p>
+  const playerNotes = (p) => (
+    <>
+      {p.note && <p className={`break-words text-[11px] ${p.counted ? 'text-slate-400' : 'text-amber-400'}`}>{p.note}</p>}
+      {p.partial && <p className="text-[11px] text-slate-400">Assigned for part of the range</p>}
+      {!p.current && <p className="text-[11px] text-slate-400">No longer with this affiliate</p>}
+    </>
+  );
+
+  const mobileCard = (p) => (
+    <div className="min-w-0">
+      <div className="flex items-center gap-3">
+        <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-xs font-bold uppercase text-white ${
+          p.counted ? 'bg-gradient-to-br from-indigo-500 to-violet-700' : 'bg-slate-700'
+        }`}
+        >
+          {initialsOf(p.username || String(p.user_id))}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-semibold text-white">{p.username || `#${p.user_id}`}</p>
+          <p className="break-all font-mono text-[11px] text-slate-500">ID {p.user_id}{p.full_name ? ` · ${p.full_name}` : ''}</p>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {PLAYER_FILTERS.map((f) => (
-            <Button key={f.key} size="sm" variant={filter === f.key ? 'primary' : 'ghost'} onClick={() => setFilter(f.key)}>
-              {f.label}
-            </Button>
-          ))}
+        <div className="shrink-0 text-right">
+          <p className="text-[9px] uppercase tracking-wider text-slate-500">Commission</p>
+          {p.counted ? <Amount value={p.commission} strong tone="text-emerald-400" /> : <span className="text-slate-600">—</span>}
         </div>
       </div>
+      <div className="mt-1 pl-12">{playerNotes(p)}</div>
+      <MiniGrid
+        cols="grid-cols-3"
+        items={[
+          ['Deposits', money(p.deposits)],
+          ['Withdrawals', money(p.withdrawals)],
+          ['GGR', money(p.ggr)],
+          ['Bonus', money(p.bonus)],
+          ['Fees + costs', money(Number(p.provider_fee || 0) + Number(p.payment_cost || 0))],
+          ['NGR', money(p.ngr)],
+        ]}
+      />
+    </div>
+  );
+
+  return (
+    <Panel
+      title={`Players (${num(players.length)})`}
+      icon={Users}
+      className={STACK_HEAD}
+      action={(
+        <Chips
+          value={filter}
+          onChange={setFilter}
+          items={PLAYER_FILTERS.map((f) => ({ ...f, count: players.filter(f.keep).length }))}
+        />
+      )}
+    >
+      {/* Phones get cards, which have no totals row: show the counted totals here */}
+      {counted.length > 0 && (
+        <div className="mb-3 md:hidden">
+          <MiniGrid
+            cols="grid-cols-3"
+            items={[
+              ['Total deposits', money(sum(counted, 'deposits'))],
+              ['Total NGR', money(sum(counted, 'ngr'))],
+              ['Commission', money(sum(counted, 'commission'))],
+            ]}
+          />
+        </div>
+      )}
       <DataTable
         compact
+        embedded
         searchable
         searchKeys={['username', 'full_name', 'user_id']}
         searchPlaceholder="Search by username, name or User ID…"
@@ -624,20 +718,14 @@ function Players({ players, legacy, basisLabel }) {
         emptyIcon={Users}
         emptyMessage="No players"
         footerLabel="Total (counted)"
+        mobileCard={mobileCard}
+        onRowClick={(p) => openProfile(p.user_id)}
         columns={[
           { key: 'username', label: 'Player', render: (p) => (
             <div className="min-w-[10rem] leading-tight">
-              <button
-                type="button"
-                onClick={() => openProfile(p.user_id)}
-                className="text-left font-semibold text-white hover:text-indigo-300"
-              >
-                {p.username || `#${p.user_id}`}
-              </button>
+              <p className="font-semibold text-white">{p.username || `#${p.user_id}`}</p>
               <p className="font-mono text-[11px] text-slate-500">ID {p.user_id}{p.full_name ? ` · ${p.full_name}` : ''}</p>
-              {p.note && <p className={`text-[11px] ${p.counted ? 'text-slate-400' : 'text-amber-400'}`}>{p.note}</p>}
-              {p.partial && <p className="text-[11px] text-slate-400">Assigned for part of the range</p>}
-              {!p.current && <p className="text-[11px] text-slate-400">No longer with this affiliate</p>}
+              {playerNotes(p)}
             </div>
           ) },
           { key: 'signup_date', label: 'Signup', render: (p) => <span className="whitespace-nowrap text-slate-300">{p.signup_date ? fmtDateOnly(p.signup_date) : '—'}</span> },
@@ -657,10 +745,6 @@ function Players({ players, legacy, basisLabel }) {
         ]}
         rows={rows}
       />
-      <p className="mt-2 text-xs text-slate-500">
-        A player&apos;s commission is their share of each period&apos;s commission, split across the players with positive
-        NGR in that period, so losing players lower the commission without going below zero themselves.
-      </p>
 
       <PlayerProfileModal
         open={!!profile}
@@ -668,28 +752,45 @@ function Players({ players, legacy, basisLabel }) {
         loading={profileLoading}
         onClose={() => setProfile(null)}
       />
-    </Card>
+    </Panel>
   );
 }
 
 function Providers({ providers }) {
+  const rows = providers.map((p) => ({ ...p, id: p.provider_id ?? 'none' }));
   return (
-    <Card className="p-4">
-      <h3 className="mb-1 font-semibold text-white">Provider fees</h3>
-      <p className="mb-3 text-xs text-slate-500">GGR of the counted players per game provider, and the fee charged on it.</p>
+    <Panel title="Provider fees" icon={Calculator}>
+      <div className="mb-3 md:hidden">
+        <MiniGrid
+          items={[
+            ['Total GGR', money(sum(rows, 'ggr'))],
+            ['Total fees', money(sum(rows, 'fee'))],
+          ]}
+        />
+      </div>
       <DataTable
         compact
+        embedded
         paginate={false}
         serialNumber={false}
         noun="provider"
+        mobileCard={(p) => (
+          <div className="flex min-w-0 items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate font-semibold text-slate-200">{p.name}</p>
+              <p className="text-[11px] text-slate-500">GGR {money(p.ggr)} · {num(p.rate)}%</p>
+            </div>
+            <Amount value={p.fee} strong />
+          </div>
+        )}
         columns={[
           { key: 'name', label: 'Provider', render: (p) => <span className="text-slate-200">{p.name}</span> },
           { key: 'ggr', label: 'GGR', align: 'right', render: (p) => <Amount value={p.ggr} />, footer: (_, all) => money(sum(all, 'ggr')) },
           { key: 'rate', label: 'Fee rate', align: 'right', render: (p) => <span className="tabular-nums">{num(p.rate)}%</span> },
           { key: 'fee', label: 'Fees charged', align: 'right', render: (p) => <Amount value={p.fee} strong />, footer: (_, all) => money(sum(all, 'fee')) },
         ]}
-        rows={providers.map((p) => ({ ...p, id: p.provider_id ?? 'none' }))}
+        rows={rows}
       />
-    </Card>
+    </Panel>
   );
 }

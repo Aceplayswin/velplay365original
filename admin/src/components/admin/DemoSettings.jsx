@@ -58,6 +58,7 @@ const SECTIONS = [
   { href: '/demo/withdrawals', label: 'Withdrawals', hint: 'Approve or reject', icon: ArrowUpFromLine },
   { href: '/demo/bonuses', label: 'Bonuses', hint: 'Grant and revoke', icon: Gift },
   { href: '/demo/reports', label: 'Reports', hint: 'Export demo data', icon: FileSpreadsheet },
+  { href: '/demo/database', label: 'Database', hint: 'Every demo table', icon: Database },
 ];
 
 const STATE_LABEL = {
@@ -382,7 +383,7 @@ export function DemoPanel() {
                   <p className="mt-0.5 text-xs text-slate-500">
                     The same screens as the live console, showing demo data only.
                   </p>
-                  <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                  <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
                     {SECTIONS.map(({ href, label, hint, icon: Icon }) => (
                       <Link
                         key={href}

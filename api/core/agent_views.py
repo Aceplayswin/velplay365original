@@ -23,6 +23,8 @@ import logging
 
 from django.http import JsonResponse, StreamingHttpResponse
 from django.views.decorators.csrf import csrf_exempt
+
+from core.login_protection import login_challenges
 from django.views.decorators.http import require_http_methods
 
 from core import agent_admin_services as admin_svc
@@ -109,13 +111,14 @@ def _csv_response(rows, filename_stem: str):
 
 @csrf_exempt
 @require_http_methods(['POST'])
+@login_challenges
 def login(request):
     try:
         body = _json_body(request)
         return JsonResponse(svc.login(
             body.get('username', ''),
             body.get('password', ''),
-            ip=svc.client_ip(request),
+            ip=svc.client_ip(request), request=request,
         ))
     except json.JSONDecodeError as e:
         return _error_response(e)

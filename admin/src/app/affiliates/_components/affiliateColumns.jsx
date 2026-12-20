@@ -27,6 +27,7 @@ export function WinLoss({ value }) {
 export const AFFILIATE_COLUMNS = [
   {
     key: 'name',
+    sticky: true, // pinned left while the table scrolls sideways
     label: 'Affiliate',
     render: (r) => (
       <div>

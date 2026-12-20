@@ -57,6 +57,30 @@ export const ACCESS_SECTIONS = [
     ],
   },
   {
+    id: 'system',
+    label: 'System',
+    pages: [
+      {
+        key: 'database',
+        label: 'Database',
+        description:
+          'Browse and export every database table. Create = add rows, Edit = change cells, Delete = remove rows that nothing risky still points at; all saved straight to the table (skips the ledger, so use with care). Secret columns are never shown.',
+        actions: ['view', 'create', 'edit', 'delete'],
+      },
+      {
+        key: 'backups',
+        label: 'Database backups',
+        description:
+          'Copies of all live data. Create = back up now, Edit = change the schedule. Restoring replaces ALL current data.',
+        actions: ['view', 'create', 'edit', 'delete'],
+        extras: [
+          { key: 'download', label: 'Download backup files' },
+          { key: 'restore', label: 'Restore or upload a backup' },
+        ],
+      },
+    ],
+  },
+  {
     id: 'demo',
     label: 'Demo',
     pages: [
