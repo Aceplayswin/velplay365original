@@ -22,7 +22,7 @@ function nextApp(name, directory, port) {
 module.exports = {
   apps: [
     {
-      name: 'velplay360-api',
+      name: 'velplay365-api',
       cwd: path.join(root, 'api'),
       script: path.join(root, 'api', '.venv', 'bin', 'daphne'),
       args: '-b 127.0.0.1 -p 5000 config.asgi:application',
@@ -37,10 +37,10 @@ module.exports = {
       kill_timeout: 10000,
       time: true,
     },
-    nextApp('velplay360-web', 'web', 3000),
-    nextApp('velplay360-admin', 'admin', 3002),
-    nextApp('velplay360-affiliate', 'affiliate', 3003),
-    nextApp('velplay360-agent', 'agent', 3004),
-    nextApp('velplay360-affiliate-manager', 'affiliate-manager', 3005),
+    nextApp('velplay365-web', 'web', 3000),
+    nextApp('velplay365-admin', 'admin', 3002),
+    nextApp('velplay365-affiliate', 'affiliate', 3003),
+    nextApp('velplay365-agent', 'agent', 3004),
+    nextApp('velplay365-affiliate-manager', 'affiliate-manager', 3005),
   ],
 };

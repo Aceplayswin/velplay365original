@@ -1,35 +1,37 @@
-# Shared HTTP-level configuration for all Velplay360 services.
-map $http_upgrade $velplay360_connection_upgrade {
+# Shared HTTP-level configuration for all Velplay365 services.
+limit_req_zone $binary_remote_addr zone=velplay365_api_ip:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=velplay365_login:10m rate=30r/m;
+map $http_upgrade $velplay365_connection_upgrade {
     default upgrade;
     ''      '';
 }
 
-upstream velplay360_web {
+upstream velplay365_web {
     server 127.0.0.1:3000;
     keepalive 32;
 }
 
-upstream velplay360_admin {
+upstream velplay365_admin {
     server 127.0.0.1:3002;
     keepalive 16;
 }
 
-upstream velplay360_affiliate {
+upstream velplay365_affiliate {
     server 127.0.0.1:3003;
     keepalive 16;
 }
 
-upstream velplay360_agent {
+upstream velplay365_agent {
     server 127.0.0.1:3004;
     keepalive 16;
 }
 
-upstream velplay360_affiliate_manager {
+upstream velplay365_affiliate_manager {
     server 127.0.0.1:3005;
     keepalive 16;
 }
 
-upstream velplay360_api {
+upstream velplay365_api {
     server 127.0.0.1:5000;
     keepalive 32;
 }

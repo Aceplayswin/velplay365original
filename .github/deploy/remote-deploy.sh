@@ -2,7 +2,7 @@
 # Runs on the server after the CI-built release has been synchronized.
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/var/www/velplay360}"
+APP_DIR="${APP_DIR:-/var/www/velplay365}"
 DOMAIN="${DOMAIN:-velplay365.online}"
 API_DOMAIN="${API_DOMAIN:-api.velplay365.online}"
 ADMIN_DOMAIN="${ADMIN_DOMAIN:-admin.velplay365.online}"
@@ -19,7 +19,7 @@ case "${MYSQL_REMOTE_ACCESS:-1}" in
 esac
 
 NGINX_TEMPLATES="$APP_DIR/.github/deploy/nginx"
-NGINX_CONF="/etc/nginx/conf.d/velplay360.conf"
+NGINX_CONF="/etc/nginx/conf.d/velplay365.conf"
 ACME_ROOT="/var/www/letsencrypt"
 ENV_FILE="$APP_DIR/api/.env"
 
@@ -70,10 +70,10 @@ JWT_REFRESH_SECRET=$(openssl rand -hex 48)
 
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
-MYSQL_USER=velplay360
+MYSQL_USER=velplay365
 MYSQL_PASSWORD=$(openssl rand -hex 24)
-MYSQL_DATABASE=velplay360
-MYSQL_DEMO_DATABASE=velplay360_demo
+MYSQL_DATABASE=velplay365
+MYSQL_DEMO_DATABASE=velplay365_demo
 DEMO_ENVIRONMENT=1
 DEMO_AUTO_SETUP=1
 
@@ -88,8 +88,8 @@ EOF
   umask 022
 fi
 chmod 600 "$ENV_FILE"
-mkdir -p api/logs api/media
-chmod 700 api/logs
+mkdir -p api/logs api/media api/backups
+chmod 700 api/logs api/backups  # backups hold player data and password hashes
 
 # --------------------------------------------------------------- dependencies
 log "Installing API dependencies"
@@ -131,7 +131,7 @@ db_name="$(env_get MYSQL_DATABASE "$ENV_FILE")"
 demo_db="$(env_get MYSQL_DEMO_DATABASE "$ENV_FILE")"
 db_host="${db_host:-127.0.0.1}"
 db_port="${db_port:-3306}"
-db_name="${db_name:-velplay360}"
+db_name="${db_name:-velplay365}"
 demo_db="${demo_db:-${db_name}_demo}"
 
 [[ "$db_port" =~ ^[0-9]+$ ]] || die "MYSQL_PORT must be numeric"
@@ -159,28 +159,73 @@ if [[ "$local_database" == 1 && "$db_user" != root ]]; then
   # NO_BACKSLASH_ESCAPES keeps a backslash in MYSQL_PASSWORD literal, so only
   # single quotes need escaping.
   escaped_pass="${db_pass//\'/\'\'}"
-  # The same account, password and grants for remote hosts ('%'), which
-  # server-setup.sh exposes by binding MySQL to 0.0.0.0.
+  # One application account. With remote access it is MYSQL_USER@'%', reachable
+  # from any host because server-setup.sh binds MySQL to 0.0.0.0 ('%' also
+  # matches local connections); without it, MYSQL_USER@'localhost'. An account
+  # an earlier deploy made for the other host is renamed, which keeps its
+  # password and grants; if both exist, the other one is dropped.
   if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
-    log "Granting $db_user remote access to $db_name and $demo_db"
-    remote_account_sql="CREATE USER IF NOT EXISTS '${db_user}'@'%' IDENTIFIED BY '${escaped_pass}';
-ALTER USER '${db_user}'@'%' IDENTIFIED BY '${escaped_pass}';
-GRANT ALL PRIVILEGES ON \`${db_name}\`.* TO '${db_user}'@'%';
-GRANT ALL PRIVILEGES ON \`${demo_db}\`.* TO '${db_user}'@'%';"
+    db_account_host='%'
+    old_account_host='localhost'
   else
-    remote_account_sql="DROP USER IF EXISTS '${db_user}'@'%';"
+    db_account_host='localhost'
+    old_account_host='%'
+  fi
+  admin_query() { sudo mysql --batch --skip-column-names -e "$1"; }
+  account_hosts="$(admin_query "SELECT Host FROM mysql.user WHERE User='${db_user}'")" \
+    || die "Cannot list the MySQL accounts named $db_user"
+  account_sql=""
+  if grep -Fxq -- "$old_account_host" <<<"$account_hosts"; then
+    if grep -Fxq -- "$db_account_host" <<<"$account_hosts"; then
+      log "Dropping MySQL account '${db_user}'@'${old_account_host}' ('${db_user}'@'${db_account_host}' replaces it)"
+      account_sql="DROP USER '${db_user}'@'${old_account_host}';"
+    else
+      log "Renaming MySQL account '${db_user}'@'${old_account_host}' to '${db_user}'@'${db_account_host}'"
+      account_sql="RENAME USER '${db_user}'@'${old_account_host}' TO '${db_user}'@'${db_account_host}';"
+    fi
+  fi
+  if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
+    # An anonymous ''@'localhost' account is a closer match for local
+    # connections than MYSQL_USER@'%', so the API could no longer log in.
+    account_sql+=$'\n'"DROP USER IF EXISTS ''@'localhost';"
   fi
   sudo mysql <<SQL
 SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';
 CREATE DATABASE IF NOT EXISTS \`${db_name}\` CHARACTER SET utf8mb4 COLLATE ${db_collation};
 CREATE DATABASE IF NOT EXISTS \`${demo_db}\` CHARACTER SET utf8mb4 COLLATE ${db_collation};
-CREATE USER IF NOT EXISTS '${db_user}'@'localhost' IDENTIFIED BY '${escaped_pass}';
-ALTER USER '${db_user}'@'localhost' IDENTIFIED BY '${escaped_pass}';
-GRANT ALL PRIVILEGES ON \`${db_name}\`.* TO '${db_user}'@'localhost';
-GRANT ALL PRIVILEGES ON \`${demo_db}\`.* TO '${db_user}'@'localhost';
-${remote_account_sql}
+${account_sql}
+CREATE USER IF NOT EXISTS '${db_user}'@'${db_account_host}' IDENTIFIED BY '${escaped_pass}';
+ALTER USER '${db_user}'@'${db_account_host}' IDENTIFIED BY '${escaped_pass}';
+GRANT ALL PRIVILEGES ON \`${db_name}\`.* TO '${db_user}'@'${db_account_host}';
+GRANT ALL PRIVILEGES ON \`${demo_db}\`.* TO '${db_user}'@'${db_account_host}';
 FLUSH PRIVILEGES;
 SQL
+  # RENAME USER and DROP USER leave the DEFINER of the routines and triggers
+  # the old account created (the seed's _bo_add_* procedures) pointing at an
+  # account that no longer exists, so calling them fails. Re-create them under
+  # the current account.
+  old_definer_count="$(admin_query "SELECT COUNT(*) FROM (
+      SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA IN ('${db_name}', '${demo_db}')
+      UNION ALL
+      SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA IN ('${db_name}', '${demo_db}')
+    ) AS objects WHERE DEFINER = '${db_user}@${old_account_host}'")" \
+    || die "Cannot list the stored routines and triggers of $db_name and $demo_db"
+  if [[ "$old_definer_count" != 0 ]]; then
+    log "Moving $old_definer_count stored routines/triggers to definer '${db_user}'@'${db_account_host}'"
+    # With GTIDs on, the dump also sets GTID_PURGED, which cannot be replayed
+    # into the server it came from.
+    redefine_filter=(
+      -e '/^SET @MYSQLDUMP_TEMP_LOG_BIN[[:space:]]*=/d'
+      -e '/^SET @@SESSION\.SQL_LOG_BIN[[:space:]]*=/d'
+      -e '/^SET @@GLOBAL\.GTID_PURGED/{' -e ':gtid' -e '/;[[:space:]]*$/!{N;b gtid' -e '}' -e 'd' -e '}'
+      -e "s/DEFINER=\`${db_user}\`@\`${old_account_host}\`/DEFINER=\`${db_user}\`@\`${db_account_host}\`/g"
+    )
+    sudo mysqldump --no-data --no-create-info --no-create-db --skip-lock-tables --skip-comments \
+        --routines --triggers --add-drop-trigger --databases "$db_name" "$demo_db" \
+      | sed "${redefine_filter[@]}" \
+      | sudo mysql \
+      || die "Re-creating the stored routines and triggers of $db_name and $demo_db failed"
+  fi
 elif [[ "$local_database" == 1 && "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
   echo "WARNING: MYSQL_USER is root; remote access is never granted to root. Use a dedicated MYSQL_USER."
 fi
@@ -197,7 +242,10 @@ table_count="$(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM info
 # The marker exists only while an import is unfinished. Without it, a failed
 # import would leave some tables behind and every later deploy would skip it.
 import_marker="$APP_DIR/.deploy/db-import-pending-${db_name}"
-if [[ "$table_count" == 0 || -f "$import_marker" ]]; then
+if [[ "$table_count" != 0 && -f "$import_marker" ]]; then
+  die "Found a partial seed import in $db_name; inspect and recover it before retrying. Refusing to replay the dump over existing tables."
+fi
+if [[ "$table_count" == 0 ]]; then
   log "Importing $DB_SEED_FILE into $db_name"
   mkdir -p "$APP_DIR/.deploy"
   : > "$import_marker"
@@ -209,14 +257,26 @@ if [[ "$table_count" == 0 || -f "$import_marker" ]]; then
     -e '/^SET @MYSQLDUMP_TEMP_LOG_BIN[[:space:]]*=/d'
     -e '/^SET @@SESSION\.SQL_LOG_BIN[[:space:]]*=/d'
     -e '/^SET @@GLOBAL\.GTID_PURGED/{' -e ':gtid' -e '/;[[:space:]]*$/!{N;b gtid' -e '}' -e 'd' -e '}'
-    -e '/^INSERT INTO /!s/DEFINER=`[^`]*`@`[^`]*`[[:space:]]*//g'
+    -e '/^INSERT /!s/DEFINER=`[^`]*`@`[^`]*`[[:space:]]*//g'
   )
   server_version="$(db_exec --batch --skip-column-names -e 'SELECT VERSION()')"
   if [[ "$server_version" == *MariaDB* ]]; then
     seed_filter+=(-e 's/utf8mb4_0900_ai_ci/utf8mb4_unicode_ci/g')
   fi
   sed "${seed_filter[@]}" "$seed_path" | db_exec "$db_name" \
-    || die "Importing $DB_SEED_FILE failed; the next deploy retries the import"
+    || die "Importing $DB_SEED_FILE failed; check the partial database before retrying"
+  # Required starting rows (providers, categories, games, admin login) sit next
+  # to the schema in seed/, loaded in file-name order. They use INSERT IGNORE,
+  # so rows the imported file already holds are left as they are.
+  seed_dir="$(dirname "$seed_path")/seed"
+  if [[ -d "$seed_dir" ]]; then
+    for seed_file in "$seed_dir"/*.sql; do
+      [[ -f "$seed_file" ]] || continue
+      log "Seeding ${seed_file#"$APP_DIR"/}"
+      sed "${seed_filter[@]}" "$seed_file" | db_exec "$db_name" \
+        || die "Seeding ${seed_file#"$APP_DIR"/} failed; check the partial database before retrying"
+    done
+  fi
   rm -f "$import_marker"
   echo "Imported $(db_exec --batch --skip-column-names -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${db_name}'") tables"
 else
@@ -231,33 +291,44 @@ resume_api_after_failure() {
   local status=$?
   trap - EXIT
   if [[ "$api_paused" == 1 ]]; then
-    pm2 startOrReload ecosystem.config.cjs --env production --update-env --only velplay360-api \
+    pm2 startOrReload ecosystem.config.cjs --env production --update-env --only velplay365-api \
       || true
   fi
   exit "$status"
 }
-if command -v pm2 >/dev/null 2>&1 && pm2 describe velplay360-api >/dev/null 2>&1; then
+if command -v pm2 >/dev/null 2>&1 && pm2 describe velplay365-api >/dev/null 2>&1; then
   log "Pausing the API for the database-log cutover"
-  pm2 stop velplay360-api
+  pm2 stop velplay365-api
   api_paused=1
   trap resume_api_after_failure EXIT
 fi
 
-log "Archiving legacy database log tables to api/logs/archive"
-(cd api && .venv/bin/python manage.py archive_database_logs --database all --drop)
-
-log "Applying idempotent schema updates"
 (cd api && .venv/bin/python manage.py check)
-for command in \
-  ensure_staff_login_column \
-  ensure_payment_method_columns \
-  ensure_bonus_claim_columns \
-  ensure_bonus_affiliate_rule \
-  ensure_affiliate_qualification_columns \
-  ensure_affiliate_managers \
-  ensure_affiliate_extras; do
-  (cd api && .venv/bin/python manage.py "$command")
-done
+migration_status="$(cd api && .venv/bin/python manage.py showmigrations core --list)"
+if ! grep -Fq '[X] 0001_existing_schema' <<< "$migration_status"; then
+  log "Archiving legacy database log tables to api/logs/archive"
+  (cd api && .venv/bin/python manage.py archive_database_logs --database all --drop)
+
+  log "Applying idempotent schema updates"
+  for command in \
+    ensure_staff_login_column \
+    ensure_payment_method_columns \
+    ensure_bonus_claim_columns \
+    ensure_bonus_affiliate_rule \
+    ensure_affiliate_qualification_columns \
+    ensure_affiliate_managers \
+    ensure_affiliate_extras \
+    ensure_affiliate_player_assignments \
+    ensure_manual_wallet_adjustments \
+    ensure_affiliate_commission_statements \
+    ensure_card_layout_columns \
+    ensure_player_bank_accounts; do
+    (cd api && .venv/bin/python manage.py "$command")
+  done
+fi
+
+log "Applying versioned database migrations"
+(cd api && .venv/bin/python manage.py migrate core --database default --noinput)
 
 demo_enabled="$(env_get DEMO_ENVIRONMENT "$ENV_FILE" | tr '[:upper:]' '[:lower:]')"
 case "$demo_enabled" in
@@ -270,7 +341,7 @@ esac
 
 if [[ "$api_paused" == 1 ]]; then
   log "Starting the API with file-based logging"
-  pm2 startOrReload ecosystem.config.cjs --env production --update-env --only velplay360-api
+  pm2 startOrReload ecosystem.config.cjs --env production --update-env --only velplay365-api
   api_paused=0
   trap - EXIT
 fi
@@ -281,11 +352,11 @@ sudo install -d -m 755 "$ACME_ROOT/.well-known/acme-challenge"
 
 hosts=("$DOMAIN" "$API_DOMAIN" "$ADMIN_DOMAIN" "$AFFILIATE_DOMAIN" "$AFFILIATE_MANAGER_DOMAIN" "$AGENT_DOMAIN")
 declare -A upstreams=(
-  ["$DOMAIN"]="velplay360_web"
-  ["$ADMIN_DOMAIN"]="velplay360_admin"
-  ["$AFFILIATE_DOMAIN"]="velplay360_affiliate"
-  ["$AFFILIATE_MANAGER_DOMAIN"]="velplay360_affiliate_manager"
-  ["$AGENT_DOMAIN"]="velplay360_agent"
+  ["$DOMAIN"]="velplay365_web"
+  ["$ADMIN_DOMAIN"]="velplay365_admin"
+  ["$AFFILIATE_DOMAIN"]="velplay365_affiliate"
+  ["$AFFILIATE_MANAGER_DOMAIN"]="velplay365_affiliate_manager"
+  ["$AGENT_DOMAIN"]="velplay365_agent"
 )
 
 has_certificate() {
@@ -299,7 +370,7 @@ ssl_lines() {
     ssl_certificate /etc/letsencrypt/live/${host}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${host}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_cache shared:velplay360_ssl:10m;
+    ssl_session_cache shared:velplay365_ssl:10m;
     ssl_session_timeout 1d;
 EOF
 }
@@ -408,14 +479,16 @@ fi
 
 # -------------------------------------------------------------- scheduled work
 log "Installing scheduled maintenance jobs"
-sudo tee /etc/cron.d/velplay360 >/dev/null <<EOF
+sudo tee /etc/cron.d/velplay365 >/dev/null <<EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON_TZ=Asia/Kolkata
 0 * * * * ${deploy_user} cd "${APP_DIR}/api" && .venv/bin/python manage.py settle_stale_rounds >> logs/cron.log 2>&1
 15 1 * * * ${deploy_user} cd "${APP_DIR}/api" && .venv/bin/python manage.py run_affiliate_commissions >> logs/cron.log 2>&1
+# Database backups: backs up when the schedule set in the console (System > Backups) is due, then deletes expired ones.
+*/15 * * * * ${deploy_user} cd "${APP_DIR}/api" && .venv/bin/python manage.py db_backup scheduled >> logs/cron.log 2>&1
 EOF
-sudo chmod 644 /etc/cron.d/velplay360
+sudo chmod 644 /etc/cron.d/velplay365
 
 # ---------------------------------------------------------------- health checks
 log "Health checks"

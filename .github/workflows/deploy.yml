@@ -1,31 +1,3 @@
-# CI/CD for Velplay360.
-#
-# Required GitHub Actions secrets:
-#   EC2_HOST      Server address (98.130.115.199). If it is unreachable, the
-#                 deploy falls back to the address DOMAIN resolves to.
-#   EC2_USER      SSH user for the instance (normally ubuntu)
-#   EC2_SSH_KEY   Full contents of MW.pem
-#
-# Strongly recommended secret:
-#   API_ENV       Complete production api/.env. When omitted, the first deploy
-#                 creates a working local-MySQL configuration with random secrets.
-#                 Integration credentials and PRODUCT_CONFIG_TOKEN must then be
-#                 added before those features can work.
-#
-# Optional repository variables override the production defaults below:
-#   DOMAIN, API_DOMAIN, ADMIN_DOMAIN, AFFILIATE_DOMAIN,
-#   AFFILIATE_MANAGER_DOMAIN, AGENT_DOMAIN, TLS_EMAIL, SSH_PORT,
-#   NODE_MAJOR, PYTHON_VERSION, APP_DIR, DB_SEED_FILE, MYSQL_REMOTE_ACCESS.
-#
-# Database (when MYSQL_HOST in API_ENV is 127.0.0.1/localhost): the deploy
-# installs MySQL on the instance, adds 2 GB swap if none exists, creates
-# MYSQL_DATABASE and MYSQL_DEMO_DATABASE, creates MYSQL_USER with
-# MYSQL_PASSWORD, and imports DB_SEED_FILE while MYSQL_DATABASE is empty.
-# MYSQL_REMOTE_ACCESS (default 1) binds MySQL to 0.0.0.0 and grants
-# MYSQL_USER@'%'. Remote clients also need inbound TCP 3306 in the EC2
-# security group; restrict that rule to trusted IP addresses. Set it to 0 to
-# return MySQL to localhost only.
-
 name: CI/CD
 
 on:
@@ -36,11 +8,11 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: velplay360-${{ github.ref }}
+  group: velplay365-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  APP_DIR: ${{ vars.APP_DIR || '/var/www/velplay360' }}
+  APP_DIR: ${{ vars.APP_DIR || '/var/www/velplay365' }}
   NODE_MAJOR: ${{ vars.NODE_MAJOR || '20' }}
   PYTHON_VERSION: ${{ vars.PYTHON_VERSION || '3.12' }}
   DOMAIN: ${{ vars.DOMAIN || 'velplay365.online' }}
@@ -105,8 +77,8 @@ jobs:
           MYSQL_PORT: '3306'
           MYSQL_USER: root
           MYSQL_PASSWORD: ci-root-password
-          MYSQL_DATABASE: velplay360_ci
-          MYSQL_DEMO_DATABASE: velplay360_ci_demo
+          MYSQL_DATABASE: velplay365_ci
+          MYSQL_DEMO_DATABASE: velplay365_ci_demo
           DEMO_ENVIRONMENT: '0'
         run: |
           sudo apt-get update
@@ -115,7 +87,8 @@ jobs:
           pip install -r requirements.txt
           python -m compileall -q .
           python manage.py check
-          python manage.py test core.test_super_admin_data core.test_file_log_store --verbosity 1
+          python manage.py makemigrations core --check --dry-run
+          python manage.py test core.test_super_admin_data core.test_file_log_store core.test_login_protection core.test_admin_notifications --verbosity 1
 
       - name: Build all Next.js applications
         env:
@@ -158,6 +131,7 @@ jobs:
             --exclude='./api/venv' \
             --exclude='./api/logs' \
             --exclude='./api/media' \
+            --exclude='./api/backups' \
             --exclude='./api/database/mw_seed.sql' \
             --exclude='./web/.next/cache' \
             --exclude='./admin/.next/cache' \
@@ -218,32 +192,16 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$EC2_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          # Candidates: the EC2_HOST secret first, then the address DOMAIN
-          # resolves to. The fallback keeps deploys working when the instance
-          # is replaced (new public IP) but the secret was not updated yet.
-          domain_ip="$(getent ahostsv4 "$DOMAIN" | awk 'NR==1{print $1}')"
-          candidates="$EC2_HOST"
-          if [ -n "$domain_ip" ] && [ "$domain_ip" != "$EC2_HOST" ]; then
-            candidates="$candidates $domain_ip"
-          fi
-          host=""
           for attempt in 1 2 3 4 5; do
-            for candidate in $candidates; do
-              if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$candidate" > /tmp/keyscan 2>/dev/null && [ -s /tmp/keyscan ]; then
-                cat /tmp/keyscan >> ~/.ssh/known_hosts
-                host="$candidate"
-                break 2
-              fi
-            done
-            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT is unreachable on EC2_HOST and on $DOMAIN ($domain_ip). Allow inbound TCP $SSH_PORT from 0.0.0.0/0 in the EC2 security group and check the EC2_HOST secret."; exit 1; }
+            if ssh-keyscan -T 10 -p "$SSH_PORT" -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null; then
+              break
+            fi
+            [ "$attempt" = 5 ] && { echo "::error::SSH port $SSH_PORT on $EC2_HOST is unreachable"; exit 1; }
             sleep 5
           done
-          if [ "$host" != "$EC2_HOST" ]; then
-            echo "::warning::EC2_HOST secret is unreachable; deploying to $DOMAIN ($host). Update the EC2_HOST secret to $host."
-          fi
           cat > ~/.ssh/config <<EOF
           Host server
-            HostName $host
+            HostName $EC2_HOST
             User $EC2_USER
             Port $SSH_PORT
             IdentityFile ~/.ssh/deploy_key
@@ -262,8 +220,8 @@ jobs:
             ""|localhost|127.0.0.1) local_db=1 ;;
             *) local_db=0 ;;
           esac
-          scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/velplay360-server-setup.sh
-          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash /tmp/velplay360-server-setup.sh < /dev/null && rm -f /tmp/velplay360-server-setup.sh"
+          scp "$RUNNER_TEMP/release/.github/deploy/server-setup.sh" server:/tmp/velplay365-server-setup.sh
+          ssh server "sudo env APP_DIR='$APP_DIR' DEPLOY_USER='$EC2_USER' NODE_MAJOR='$NODE_MAJOR' ENABLE_TLS=1 LOCAL_DB='$local_db' MYSQL_REMOTE_ACCESS='$MYSQL_REMOTE_ACCESS' bash /tmp/velplay365-server-setup.sh < /dev/null && rm -f /tmp/velplay365-server-setup.sh"
 
       - name: Upload release
         run: |
@@ -274,6 +232,7 @@ jobs:
             --exclude='/api/venv/' \
             --exclude='/api/logs/' \
             --exclude='/api/media/' \
+            --exclude='/api/backups/' \
             --exclude='/api/database/mw_seed.sql' \
             --exclude='/.deploy/' \
             "$RUNNER_TEMP/release/" "server:$APP_DIR/"

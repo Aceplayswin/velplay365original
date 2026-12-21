@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Idempotent bootstrap for the Velplay360 application server.
+# Idempotent bootstrap for the Velplay365 application server.
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/var/www/velplay360}"
+APP_DIR="${APP_DIR:-/var/www/velplay365}"
 DEPLOY_USER="${DEPLOY_USER:-${SUDO_USER:-ubuntu}}"
 NODE_MAJOR="${NODE_MAJOR:-20}"
 ENABLE_TLS="${ENABLE_TLS:-1}"
@@ -13,6 +13,15 @@ case "${MYSQL_REMOTE_ACCESS:-1}" in
 esac
 
 log() { printf '\n==> %s\n' "$*"; }
+
+# True when systemd knows the unit (aliases included). Not written as
+# `systemctl list-unit-files | grep -q`: under pipefail, grep exits on its first
+# match, systemctl dies of SIGPIPE writing its last line, and the test fails.
+unit_exists() {
+  local state
+  state="$(systemctl show -p LoadState --value "$1" 2>/dev/null)" || return 1
+  [[ -n "$state" && "$state" != not-found ]]
+}
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "server-setup.sh must run as root" >&2
@@ -102,7 +111,7 @@ systemctl enable --now nginx
 if [[ "$LOCAL_DB" == 1 ]]; then
   db_service=""
   for service in mysql mysqld mariadb; do
-    if systemctl list-unit-files "${service}.service" 2>/dev/null | grep -q "^${service}.service"; then
+    if unit_exists "${service}.service"; then
       # Resolve aliases (mysqld -> mariadb) because systemctl refuses to enable them.
       db_service="$(systemctl show -p Id --value "${service}.service")"
       break
@@ -110,13 +119,16 @@ if [[ "$LOCAL_DB" == 1 ]]; then
   done
   if [[ -z "$db_service" ]]; then
     echo "MySQL was installed but no mysql, mysqld or mariadb service exists" >&2
+    systemctl list-unit-files 'mysql*' 'mariadb*' >&2 || true
     exit 1
   fi
   systemctl enable --now "$db_service"
 
-  # Remote access: listen on every interface instead of 127.0.0.1. The file
-  # sorts after the distribution's server config, so its bind-address wins.
-  # The application account for remote hosts is created by remote-deploy.sh.
+  # Remote access: listen on every interface instead of 127.0.0.1. The
+  # distribution's config files (mysqld.cnf, 50-server.cnf) are changed in
+  # place from bind-address = 127.0.0.1 to 0.0.0.0, and a drop-in that sorts
+  # after them sets the same value, so it also wins over any other address.
+  # remote-deploy.sh renames the application account to MYSQL_USER@'%'.
   db_conf_dir=""
   for dir in /etc/mysql/mysql.conf.d /etc/mysql/mariadb.conf.d /etc/my.cnf.d; do
     if [[ -d "$dir" ]]; then
@@ -128,9 +140,28 @@ if [[ "$LOCAL_DB" == 1 ]]; then
     echo "Cannot find the MySQL server configuration directory" >&2
     exit 1
   fi
-  remote_conf="$db_conf_dir/zz-velplay360-remote.cnf"
+  remote_conf="$db_conf_dir/zz-velplay365-remote.cnf"
   remote_conf_body=$'# Managed by .github/deploy/server-setup.sh (MYSQL_REMOTE_ACCESS).\n[mysqld]\nbind-address = 0.0.0.0'
   restart_db=0
+  if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
+    bind_from='127\.0\.0\.1'
+    bind_to='0.0.0.0'
+  else
+    bind_from='0\.0\.0\.0'
+    bind_to='127.0.0.1'
+  fi
+  # Anchored at the line start, so mysqlx-bind-address is left alone.
+  bind_line="^([[:space:]]*bind[-_]address[[:space:]]*=[[:space:]]*)${bind_from}[[:space:]]*$"
+  for conf in /etc/mysql/my.cnf /etc/mysql/conf.d/*.cnf /etc/mysql/mysql.conf.d/*.cnf \
+      /etc/mysql/mariadb.conf.d/*.cnf /etc/my.cnf /etc/my.cnf.d/*.cnf; do
+    [[ -f "$conf" && "$conf" != "$remote_conf" ]] || continue
+    if grep -Eq "$bind_line" "$conf"; then
+      log "Setting bind-address = $bind_to in $conf"
+      # /etc/mysql/my.cnf is a symlink managed by update-alternatives.
+      sed -E -i --follow-symlinks "s/${bind_line}/\\1${bind_to}/" "$conf"
+      restart_db=1
+    fi
+  done
   if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
     if [[ "$(cat "$remote_conf" 2>/dev/null)" != "$remote_conf_body" ]]; then
       log "Enabling MySQL remote access on port 3306"
@@ -150,8 +181,28 @@ if [[ "$LOCAL_DB" == 1 ]]; then
     rm -f "$remote_conf"
     restart_db=1
   fi
+  running_bind() { mysql --batch --skip-column-names -e 'SELECT @@bind_address' 2>/dev/null || true; }
+  # Empty (unknown) when the query fails; only a known local address counts.
+  local_only_bind() { [[ -n "$1" && "$1" != 0.0.0.0 && "$1" != '*' && "$1" != '::' ]]; }
+  # A changed file only takes effect after a restart, including one an earlier
+  # deploy wrote without restarting.
+  if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]] && local_only_bind "$(running_bind)"; then
+    restart_db=1
+  fi
   if [[ "$restart_db" == 1 ]]; then
     systemctl restart "$db_service"
+  fi
+  if [[ "$MYSQL_REMOTE_ACCESS" == 1 ]]; then
+    bind_now="$(running_bind)"
+    if local_only_bind "$bind_now"; then
+      echo "MySQL still listens on $bind_now instead of 0.0.0.0. bind-address settings:" >&2
+      grep -rnE '^[[:space:]]*bind[-_]address' /etc/mysql /etc/my.cnf /etc/my.cnf.d 2>/dev/null >&2 || true
+      exit 1
+    elif [[ -z "$bind_now" ]]; then
+      echo "WARNING: cannot read MySQL's bind_address; check that it listens on 0.0.0.0:3306"
+    else
+      log "MySQL listens on $bind_now:3306"
+    fi
   fi
 fi
 
@@ -163,7 +214,7 @@ systemctl reload nginx
 EOF
   chmod 755 /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
   for timer in certbot.timer certbot-renew.timer; do
-    if systemctl list-unit-files "$timer" 2>/dev/null | grep -q "^${timer}"; then
+    if unit_exists "$timer"; then
       systemctl enable --now "$timer"
       break
     fi
